@@ -1,0 +1,10 @@
+# Test Plan & UAT Results
+
+| Mã TC | Nội dung kiểm thử | Kết quả mong đợi | Trạng thái |
+| :--- | :--- | :--- | :---: |
+| **TC-01** | Mua 10 `P001` từ `SUP001`, xác nhận Receipt & Bill | Tồn kho `P001` = `10.00 Units` | Pass |
+| **TC-02** | Bán 3 `P001` cho `CUS001`, xác nhận Delivery & Invoice | Tồn kho `P001` = `7.00 Units` | Pass |
+| **TC-03** | Tạo thiết bị `EQ-001`, SL `3`, đơn giá `12.000.000 VND` | `total_value` tự tính = `36.000.000 đ` | Pass |
+| **TC-04** | Nhập trùng mã `EQ-001` hoặc `quantity <= 0` | Hệ thống chặn lưu và báo lỗi SQL constraint | Pass |
+| **TC-05** | Đăng nhập user thường (`base.group_user`) và xóa thiết bị | Hệ thống từ chối thao tác xóa (`perm_unlink = 0`) | Pass |
+| **TC-06** | Nhập `PRJ-2026-001` trên báo giá và nhân bản đơn | Đơn gốc giữ mã; đơn nhân bản để trống mã | Pass |
