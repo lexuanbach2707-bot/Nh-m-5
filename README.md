@@ -13,3 +13,7 @@ Triển khai hệ thống Odoo 19.0 Community + PostgreSQL 15 bằng Docker Comp
 3. Khởi động container:
    `docker compose up -d`
 4. Truy cập Odoo tại: `http://localhost:8069`
+
+---
+
+# Nh-m-5
