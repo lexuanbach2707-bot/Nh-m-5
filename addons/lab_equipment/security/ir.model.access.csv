@@ -1,0 +1,3 @@
+id,name,model_id:id,group_id:id,perm_read,perm_write,perm_create,perm_unlink
+access_lab_equipment_category_user,lab.equipment.category.user,model_lab_equipment_category,base.group_user,1,1,1,0
+access_lab_equipment_user,lab.equipment.user,model_lab_equipment,base.group_user,1,1,1,0

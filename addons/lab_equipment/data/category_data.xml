@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <data noupdate="1">
+        <record id="category_computer" model="lab.equipment.category"><field name="name">Computers</field></record>
+        <record id="category_network" model="lab.equipment.category"><field name="name">Network Devices</field></record>
+        <record id="category_accessories" model="lab.equipment.category"><field name="name">Accessories</field></record>
+    </data>
+</odoo>
