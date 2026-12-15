@@ -1,11 +1,15 @@
 \documentclass[12pt,a4paper]{article}
 \usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
 \usepackage[vietnamese]{babel}
 \usepackage{geometry}
 \geometry{margin=2.5cm}
+\usepackage{tabularx}
+\usepackage{booktabs}
 \usepackage{hyperref}
 
-\title{\textbf{TÀI LIỆU ĐẶC TẢ YÊU CẦU PHẦN MỀM (SRS)}}
+\title{\textbf{TÀI LIỆU ĐẶC TẢ YÊU CẦU PHẦN MỀM (SRS)}\\
+\large Hệ thống Quản trị Doanh nghiệp \& Thiết bị trên Odoo 19 Community}
 \author{Nhóm 5}
 \date{\today}
 
@@ -16,24 +20,81 @@
 
 \section{Giới thiệu}
 \subsection{Mục đích}
-Tài liệu này mô tả chi tiết các yêu cầu chức năng và phi chức năng của hệ thống.
+Tài liệu này đặc tả chi tiết các yêu cầu chức năng, phi chức năng, mô hình dữ liệu và phân quyền cho hệ thống ERP triển khai trên nền tảng Odoo 19.0 Community Edition kết hợp Docker Compose.
 
 \subsection{Phạm vi dự án}
-Mô tả tổng quan phạm vi nghiệp vụ, đối tượng sử dụng và mục tiêu triển khai.
+\begin{itemize}
+    \item Triển khai hạ tầng cục bộ đóng gói qua Docker (\texttt{odoo:19.0} và \texttt{postgres:15}).
+    \item Vận hành các phân hệ nghiệp vụ cốt lõi: CRM, Sales, Purchase, Inventory, Invoicing.
+    \item Phát triển hai module tùy biến: Quản lý thiết bị (\texttt{lab\_equipment}) và Mở rộng đơn bán hàng (\texttt{lab\_sale\_extension}).
+\end{itemize}
+
+\subsection{Thuật ngữ và từ viết tắt}
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Thuật ngữ} & \textbf{Giải thích} \\
+\midrule
+ERP & Enterprise Resource Planning -- Hệ thống hoạch định nguồn lực doanh nghiệp. \\
+P2P & Purchase-to-Pay -- Quy trình mua hàng, nhập kho và thanh toán nhà cung cấp. \\
+O2C & Order-to-Cash -- Quy trình bán hàng, xuất kho và thu tiền khách hàng. \\
+ACL & Access Control List -- Danh sách kiểm soát quyền truy cập theo đối tượng (model). \\
+\bottomrule
+\end{tabularx}
 
 \section{Mô tả tổng quan}
 \subsection{Bối cảnh sản phẩm}
-Kiến trúc tổng thể và các thành phần liên kết trong hệ thống.
+Hệ thống chạy độc lập trên môi trường máy chủ cục bộ thông qua Docker Compose, tách biệt tầng ứng dụng web (Odoo) và tầng lưu trữ dữ liệu (PostgreSQL + Filestore), hỗ trợ sao lưu và khôi phục đồng bộ.
 
 \subsection{Phân nhóm người dùng}
-Liệt kê các vai trò người dùng và quyền hạn tương ứng.
+\begin{itemize}
+    \item \textbf{ERP Administrator:} Cài đặt addon, cấu hình công ty, quản lý tài khoản và sao lưu dữ liệu.
+    \item \textbf{Salesperson:} Quản lý cơ hội CRM, lập báo giá, xác nhận đơn bán hàng và nhập mã dự án nội bộ.
+    \item \textbf{Purchase Officer:} Lập yêu cầu báo giá (RFQ), đơn mua hàng (PO) và đối chiếu hóa đơn mua.
+    \item \textbf{Warehouse Operator:} Xác nhận phiếu nhập kho (Receipt), xuất kho (Delivery) và kiểm kê tồn.
+    \item \textbf{Internal User:} Tra cứu, thêm mới và cập nhật trạng thái thiết bị nội bộ (không có quyền xóa).
+\end{itemize}
+
+\subsection{Ràng buộc thiết kế và triển khai}
+Sử dụng bản mã nguồn mở Odoo 19.0 Community; không sửa trực tiếp mã nguồn lõi mà mở rộng thông qua cơ chế kế thừa ORM và view inheritance; quản lý mã nguồn bằng Git và không lưu mật khẩu thật vào repository.
 
 \section{Yêu cầu chức năng}
-\subsection{FR-01: Quản lý danh mục}
-Mô tả chi tiết luồng xử lý, đầu vào, đầu ra và ràng buộc dữ liệu.
+\subsection{FR-01: Quản lý danh mục và quy trình ERP liên thông}
+\begin{itemize}
+    \item Chuẩn hóa danh mục đối tác (\texttt{CUS001}, \texttt{SUP001}) và sản phẩm (\texttt{P001}, \texttt{P002}, \texttt{KIT-01}).
+    \item Liên thông dữ liệu tồn kho tự động giữa đơn mua hàng (P2P) và đơn bán hàng (O2C).
+\end{itemize}
+
+\subsection{FR-02: Quản lý thiết bị nội bộ (\texttt{lab\_equipment})}
+\begin{itemize}
+    \item Khai báo nhóm thiết bị và thiết bị với mã định danh duy nhất (\texttt{UNIQUE(code)}).
+    \item Tự động tính tổng giá trị thiết bị (\texttt{total\_value = quantity * unit\_price}) theo đơn vị tiền tệ VND.
+    \item Kiểm tra ràng buộc dữ liệu: số lượng lớn hơn 0, đơn giá không âm.
+    \item Chuyển đổi trạng thái vòng đời thiết bị: \textit{Available}, \textit{In Use}, \textit{Maintenance} và hỗ trợ lưu trữ (\textit{Archive}).
+\end{itemize}
+
+\subsection{FR-03: Mở rộng quy trình bán hàng (\texttt{lab\_sale\_extension})}
+\begin{itemize}
+    \item Bổ sung trường \textit{Internal Project Code} (\texttt{lab\_project\_code}) vào biểu mẫu báo giá và đơn bán hàng.
+    \item Không tự động sao chép mã dự án khi nhân bản đơn hàng (\texttt{copy=False}).
+\end{itemize}
 
 \section{Yêu cầu phi chức năng}
-\subsection{Hiệu năng \& Bảo mật}
-Yêu cầu về phân quyền truy cập, sao lưu dữ liệu và thời gian phản hồi.
+\subsection{Bảo mật và phân quyền}
+\begin{itemize}
+    \item Áp dụng ACL chặn quyền xóa (\texttt{perm\_unlink=0}) đối với người dùng nội bộ thông thường trên dữ liệu thiết bị.
+    \item Chặn hoàn toàn quyền truy cập của người dùng cổng thông tin (\texttt{base.group\_portal}) vào các model nội bộ.
+\end{itemize}
+
+\subsection{Độ tin cậy và sao lưu}
+\begin{itemize}
+    \item Dữ liệu giao dịch và tệp đính kèm được lưu bền vững trên Docker Named Volumes.
+    \item Hỗ trợ sao lưu trọn gói định dạng ZIP (Database + Filestore) và khôi phục sang cơ sở dữ liệu kiểm thử độc lập.
+\end{itemize}
+
+\subsection{Kiểm thử và bảo trì}
+\begin{itemize}
+    \item Tích hợp kiểm thử tự động (\texttt{TransactionCase}) xác minh công thức tính toán, luồng chuyển trạng thái và phân quyền.
+    \item Tổ chức cấu trúc Git chuẩn tách biệt mã nguồn, cấu hình mẫu và tài liệu kỹ thuật.
+\end{itemize}
 
 \end{document}
