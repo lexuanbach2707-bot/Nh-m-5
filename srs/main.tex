@@ -1,9 +1,11 @@
 \documentclass[12pt,a4paper]{article}
 \usepackage[utf8]{inputenc}
+\usepackage[T5]{fontenc}
 \usepackage[vietnamese]{babel}
 \usepackage{geometry}
 \geometry{margin=2.5cm}
-\usepackage{tabularx,booktabs,hyperref}
+\usepackage{tabularx,booktabs}
+\usepackage[unicode]{hyperref}
 
 \title{\textbf{TÀI LIỆU ĐẶC TẢ YÊU CẦU PHẦN MỀM (SRS)}}
 \author{Nhóm 5}
@@ -40,13 +42,13 @@ Chạy cục bộ qua Docker (\texttt{odoo:19.0}, \texttt{postgres:15}); mở r�
 \end{itemize}
 
 \section{Yêu cầu chức năng}
-\subsection{FR-01: Quản lý thiết bị (lab\_equipment)}
+\subsection{FR-01: Quản lý thiết bị nội bộ}
 \begin{itemize}
     \item Quản lý nhóm và danh mục thiết bị (\texttt{UNIQUE(code)}), tự động tính tổng giá trị (\texttt{quantity * unit\_price}).
     \item Ràng buộc: số lượng lớn hơn 0, đơn giá không âm; chuyển trạng thái (\textit{Available}, \textit{In Use}, \textit{Maintenance}).
 \end{itemize}
 
-\subsection{FR-02: Mở rộng bán hàng (lab\_sale\_extension)}
+\subsection{FR-02: Mở rộng quy trình bán hàng}
 Thêm trường \textit{Internal Project Code} (\texttt{copy=False}) trên báo giá và đơn bán hàng.
 
 \section{Yêu cầu phi chức năng}
