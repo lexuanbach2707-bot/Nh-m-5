@@ -1,4 +1,4 @@
-# Odoo 19.0 Community Lab — ABC Trading & Manufacturing
+# Odoo 19.0 Community 
 
 ## 1. Tổng quan
 Triển khai hệ thống Odoo 19.0 Community + PostgreSQL 15 bằng Docker Compose, cấu hình các phân hệ chuẩn (Sales, Purchase, Inventory, Invoicing, CRM, Contacts) và phát triển 2 custom addon:
