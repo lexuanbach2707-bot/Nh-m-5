@@ -30,8 +30,30 @@ class TestEcommerceStudentHttp(HttpCase):
         resp_ok = self.url_open('/shop/ecm/add-guard', data=json.dumps({'product_id': self.pub_product.id, 'quantity': 2, 'price_unit': 1.0}), headers={'Content-Type': 'application/json'})
         self.assertEqual(resp_ok.status_code, 200)
         body = resp_ok.json()
-        self.assertAlmostEqual(body['server_price'], 120.0)
-        self.assertGreaterEqual(body['amount_total'], 240.0)
+        order = self.env['sale.order'].sudo().browse(body['order_id'])
+        self.assertTrue(order.exists())
+        if order.pricelist_id:
+            pl_kwargs = {'uom': self.pub_product.uom_id}
+            if order.currency_id:
+                pl_kwargs['currency'] = order.currency_id
+            if order.date_order:
+                pl_kwargs['date'] = order.date_order
+            expected_price = float(order.pricelist_id.with_company(order.company_id)._get_product_price(
+                self.pub_product.with_company(order.company_id),
+                2.0,
+                **pl_kwargs,
+            ))
+        else:
+            expected_price = float(self.pub_product.with_company(order.company_id).lst_price)
+        if not order.pricelist_id or not order.pricelist_id.item_ids:
+            self.assertAlmostEqual(expected_price, 120.0, places=2)
+        self.assertGreater(expected_price, 1.0)
+        self.assertAlmostEqual(body['server_price'], expected_price, places=2, msg=f"pricelist={order.pricelist_id.display_name}")
+        self.assertNotAlmostEqual(body['server_price'], 1.0, places=2)
+        line = self.env['sale.order.line'].sudo().browse(body['line_id'])
+        self.assertTrue(line.exists())
+        self.assertAlmostEqual(line.price_unit, expected_price, places=2)
+        self.assertGreaterEqual(body['amount_total'], round(expected_price * 2.0, 2))
 
     def test_http_02_idor_blocked_on_order_tracking(self):
         self.authenticate('ecm_portal_a', 'ecm_password_a')

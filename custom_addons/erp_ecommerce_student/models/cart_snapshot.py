@@ -1,7 +1,21 @@
 # -*- coding: utf-8 -*-
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
+import math
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, ValidationError
+
+_ALLOW_SNAPSHOT_LIFECYCLE = ContextVar('ecm_allow_snapshot_lifecycle', default=False)
+
+
+@contextmanager
+def _ecm_allow_snapshot_lifecycle():
+    token = _ALLOW_SNAPSHOT_LIFECYCLE.set(True)
+    try:
+        yield
+    finally:
+        _ALLOW_SNAPSHOT_LIFECYCLE.reset(token)
 
 
 class EcommerceCartSnapshot(models.Model):
@@ -77,34 +91,64 @@ class EcommerceCartSnapshot(models.Model):
             if dup:
                 raise ValidationError(_('Snapshot business_key must be unique.'))
 
+    def _ecm_lock_rows(self):
+        if self.ids:
+            self.flush_recordset()
+            self.env.cr.execute(
+                f'SELECT id FROM {self._table} WHERE id IN %s ORDER BY id FOR NO KEY UPDATE',
+                (tuple(self.ids),),
+            )
+            self.invalidate_recordset([
+                'state', 'payload_json', 'issues_json', 'snapshot_amount_total', 'server_amount_total',
+            ])
+
     @api.model_create_multi
     def create(self, vals_list):
         protected = {'state', 'payload_json', 'issues_json', 'snapshot_amount_total', 'server_amount_total'}
-        if not self.env.context.get('ecm_allow_snapshot_lifecycle'):
+        if not _ALLOW_SNAPSHOT_LIFECYCLE.get():
             for vals in vals_list:
                 if any(k in vals for k in protected):
                     raise UserError(_('Snapshot state and payload are system-managed.'))
+                if vals.get('name') not in (None, False, 'New'):
+                    raise UserError(_('Snapshot reference is system-managed.'))
+        order_ids = [vals['order_id'] for vals in vals_list if vals.get('order_id')]
+        if order_ids:
+            if any(not isinstance(oid, int) or isinstance(oid, bool) for oid in order_ids):
+                raise ValidationError(_('Invalid sales order ID.'))
+            orders = self.env['sale.order'].browse(order_ids).exists()
+            if len(orders) != len(set(order_ids)):
+                raise ValidationError(_('Referenced sales order does not exist.'))
+            orders.check_access('read')
         records = super().create(vals_list)
-        for rec in records:
-            if rec.name == 'New':
-                rec.with_context(ecm_allow_snapshot_lifecycle=True).write({
-                    'name': f'SNAP-{rec.order_id.name or rec.order_id.id}-v{rec.source_version}-{rec.id}',
-                })
+        with _ecm_allow_snapshot_lifecycle():
+            for rec in records:
+                if rec.name == 'New':
+                    rec.write({
+                        'name': f'SNAP-{rec.order_id.name or rec.order_id.id}-v{rec.source_version}-{rec.id}',
+                    })
         return records
 
     def write(self, vals):
         protected = {
-            'state', 'payload_json', 'issues_json', 'snapshot_amount_total',
+            'name', 'state', 'payload_json', 'issues_json', 'snapshot_amount_total',
             'server_amount_total', 'source_version', 'expected_version',
             'business_key', 'order_id', 'owner_id',
         }
-        if not self.env.context.get('ecm_allow_snapshot_lifecycle') and any(k in vals for k in protected):
+        if not _ALLOW_SNAPSHOT_LIFECYCLE.get() and any(k in vals for k in protected):
             raise UserError(_('Snapshot is immutable; use workflow actions instead of direct write.'))
         return super().write(vals)
 
     def _ecm_check_feature_enabled(self):
         for rec in self:
-            website = (rec.order_id.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+            order = rec.order_id
+            website = order.website_id.sudo()
+            if website and website.company_id and order.company_id and website.company_id != order.company_id:
+                raise UserError(_('Order website belongs to a different company.'))
+            if not website:
+                website = (
+                    self.env['website'].sudo().search([('company_id', '=', order.company_id.id)], limit=1)
+                    or self.env['website'].sudo().search([('company_id', '=', False)], limit=1)
+                )
             if website and not website.ecm_feature_enabled:
                 raise UserError(_('Ecommerce custom features are currently disabled by configuration.'))
 
@@ -128,12 +172,17 @@ class EcommerceCartSnapshot(models.Model):
         if not product_lines:
             issues.append({'code': 'EMPTY_CART', 'message': 'Order has no product lines.'})
 
+        qty_by_product = {}
+        for l in product_lines:
+            l_qty = float(l.product_uom_qty)
+            if math.isfinite(l_qty):
+                qty_by_product[l.product_id.id] = qty_by_product.get(l.product_id.id, 0.0) + l_qty
         for line in product_lines:
             product = line.product_id.with_company(order.company_id)
             tmpl = product.product_tmpl_id
             qty = float(line.product_uom_qty)
             cart_price = float(line.price_unit)
-            server_price = float(order._ecm_get_product_server_price(product))
+            server_price = float(order._ecm_get_product_server_price(product, qty=qty, uom=line.product_uom_id))
             is_storable = (
                 bool(product.is_storable)
                 if 'is_storable' in product._fields
@@ -145,15 +194,18 @@ class EcommerceCartSnapshot(models.Model):
                     product.free_qty if 'free_qty' in product._fields else product.virtual_available
                 )
 
-            if qty <= 0.0:
+            if not math.isfinite(qty) or qty <= 0.0:
                 issues.append({'code': 'INVALID_QTY', 'line_id': line.id, 'sku': product.default_code or product.name, 'quantity': qty})
-            if cart_price < 0.0:
+            if not math.isfinite(cart_price) or cart_price < 0.0:
                 issues.append({'code': 'INVALID_PRICE', 'line_id': line.id, 'sku': product.default_code or product.name, 'cart_price': cart_price})
-            if check_published and (not product.sale_ok or not tmpl.is_published):
+            if not math.isfinite(server_price) or server_price < 0.0:
+                issues.append({'code': 'INVALID_SERVER_PRICE', 'line_id': line.id, 'sku': product.default_code or product.name, 'current_price': server_price})
+            if check_published and (not product.active or not tmpl.active or not product.sale_ok or not tmpl.is_published):
                 issues.append({'code': 'UNPUBLISHED_PRODUCT', 'line_id': line.id, 'sku': product.default_code or product.name})
-            if is_storable and available_qty is not None and qty > available_qty:
-                issues.append({'code': 'OUT_OF_STOCK', 'line_id': line.id, 'sku': product.default_code or product.name, 'quantity': qty, 'available': available_qty})
-            if abs(cart_price - server_price) > 0.0001:
+            requested_qty = qty_by_product.get(product.id, qty)
+            if is_storable and available_qty is not None and (not math.isfinite(requested_qty) or requested_qty > available_qty + 1e-6):
+                issues.append({'code': 'OUT_OF_STOCK', 'line_id': line.id, 'sku': product.default_code or product.name, 'quantity': requested_qty, 'available': available_qty})
+            if math.isfinite(cart_price) and math.isfinite(server_price) and abs(cart_price - server_price) > 0.0001:
                 issues.append({'code': 'PRICE_CHANGED', 'line_id': line.id, 'sku': product.default_code or product.name, 'cart_price': cart_price, 'current_price': server_price})
 
             cart_total += qty * cart_price
@@ -181,44 +233,60 @@ class EcommerceCartSnapshot(models.Model):
         return payload, issues, cart_total, server_total
 
     def action_validate(self, check_published=True):
+        self.check_access('write')
         self._ecm_check_feature_enabled()
+        self._ecm_lock_rows()
         for rec in self:
             if rec.state != 'draft':
                 raise UserError(_('Only draft snapshots can be validated.'))
             payload, issues, cart_total, server_total = rec._ecm_evaluate_order_lines(check_published=check_published)
-            rec.with_context(ecm_allow_snapshot_lifecycle=True).write({
-                'payload_json': json.dumps(payload, ensure_ascii=True),
-                'issues_json': json.dumps(issues, ensure_ascii=True),
-                'snapshot_amount_total': cart_total,
-                'server_amount_total': server_total,
-                'state': 'rejected' if issues else 'validated',
-            })
+            with _ecm_allow_snapshot_lifecycle():
+                rec.write({
+                    'payload_json': json.dumps(payload, ensure_ascii=True),
+                    'issues_json': json.dumps(issues, ensure_ascii=True),
+                    'snapshot_amount_total': cart_total,
+                    'server_amount_total': server_total,
+                    'state': 'rejected' if issues else 'validated',
+                })
         return True
 
     def action_confirm_snapshot(self):
+        self.check_access('write')
         self._ecm_check_feature_enabled()
+        self._ecm_lock_rows()
+        from .sale_order_ext import _ecm_allow_snapshot_write
         for rec in self:
             if rec.state == 'confirmed':
                 continue
             if rec.state != 'validated':
                 raise UserError(_('Only validated snapshots can confirm the order.'))
             if rec.order_id.ecm_snapshot_version != rec.source_version:
-                rec.with_context(ecm_allow_snapshot_lifecycle=True).write({'state': 'expired'})
+                with _ecm_allow_snapshot_lifecycle():
+                    rec.write({'state': 'expired'})
                 raise UserError(_('Snapshot expired because the order was modified. Re-validate a new snapshot.'))
+            rec.order_id._ecm_lock_stock_products(check_stock=False)
             _payload, issues, _cart_total, _server_total = rec._ecm_evaluate_order_lines(check_published=True)
             if issues:
-                rec.with_context(ecm_allow_snapshot_lifecycle=True).write({
-                    'issues_json': json.dumps(issues, ensure_ascii=True),
-                    'state': 'rejected',
-                })
+                with _ecm_allow_snapshot_lifecycle():
+                    rec.write({
+                        'issues_json': json.dumps(issues, ensure_ascii=True),
+                        'state': 'rejected',
+                    })
                 raise UserError(_('Cart price or stock changed before confirmation. Please review and re-confirm.'))
-            rec.order_id.with_context(ecm_allow_snapshot_write=True).write({'ecm_price_snapshot': rec.payload_json})
+            with _ecm_allow_snapshot_write():
+                rec.order_id.write({'ecm_price_snapshot': rec.payload_json})
             rec.order_id.action_confirm()
-            rec.with_context(ecm_allow_snapshot_lifecycle=True).write({'state': 'confirmed'})
+            with _ecm_allow_snapshot_lifecycle():
+                rec.write({'state': 'confirmed'})
         return True
 
     def action_expire(self):
+        if not self:
+            return True
+        self.check_access('write')
+        self._ecm_lock_rows()
         expirable = self.filtered(lambda r: r.state in ('draft', 'validated'))
         if expirable:
-            expirable.with_context(ecm_allow_snapshot_lifecycle=True).write({'state': 'expired'})
+            with _ecm_allow_snapshot_lifecycle():
+                expirable.write({'state': 'expired'})
         return True

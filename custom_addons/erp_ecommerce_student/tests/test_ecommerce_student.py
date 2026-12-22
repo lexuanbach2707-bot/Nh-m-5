@@ -43,9 +43,24 @@ class TestEcommerceStudentCore(TransactionCase):
                 product.invalidate_recordset()
         return product
 
-    def _create_order(self, product, qty=2.0, price_unit=25.0, user=None, partner=None):
+    def _create_order(self, product, qty=2.0, price_unit=25.0, user=None, partner=None, pricelist=None):
+        target_partner = partner or self.partner
+        if pricelist is None:
+            company = self.env.company
+            pricelist = self.env['product.pricelist'].sudo().search([
+                ('name', '=', 'ECM Test Base Pricelist'),
+                ('currency_id', '=', company.currency_id.id),
+                ('company_id', '=', company.id),
+            ], limit=1)
+            if not pricelist:
+                pricelist = self.env['product.pricelist'].sudo().create({
+                    'name': 'ECM Test Base Pricelist',
+                    'currency_id': company.currency_id.id,
+                    'company_id': company.id,
+                })
         vals = {
-            'partner_id': (partner or self.partner).id,
+            'partner_id': target_partner.id,
+            'pricelist_id': pricelist.id,
             'order_line': [(0, 0, {'product_id': product.id, 'product_uom_qty': qty, 'price_unit': price_unit})],
         }
         if user:

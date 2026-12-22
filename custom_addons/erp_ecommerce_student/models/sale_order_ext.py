@@ -1,10 +1,64 @@
 # -*- coding: utf-8 -*-
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import hmac
 import json
+import math
 import requests
 from odoo import api, fields, models, _
 from odoo.exceptions import UserError, ValidationError
+
+_ALLOW_FULFILLMENT_RESET = ContextVar('ecm_allow_fulfillment_reset', default=False)
+_ALLOW_VERSION_WRITE = ContextVar('ecm_allow_version_write', default=False)
+_ALLOW_SNAPSHOT_WRITE = ContextVar('ecm_allow_snapshot_write', default=False)
+_ALLOW_IDEMPOTENCY_WRITE = ContextVar('ecm_allow_idempotency_write', default=False)
+_SKIP_VERSION_BUMP = ContextVar('ecm_skip_version_bump', default=False)
+
+
+@contextmanager
+def _ecm_allow_fulfillment_reset():
+    token = _ALLOW_FULFILLMENT_RESET.set(True)
+    try:
+        yield
+    finally:
+        _ALLOW_FULFILLMENT_RESET.reset(token)
+
+
+@contextmanager
+def _ecm_allow_version_write():
+    token = _ALLOW_VERSION_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _ALLOW_VERSION_WRITE.reset(token)
+
+
+@contextmanager
+def _ecm_allow_snapshot_write():
+    token = _ALLOW_SNAPSHOT_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _ALLOW_SNAPSHOT_WRITE.reset(token)
+
+
+@contextmanager
+def _ecm_allow_idempotency_write():
+    token = _ALLOW_IDEMPOTENCY_WRITE.set(True)
+    try:
+        yield
+    finally:
+        _ALLOW_IDEMPOTENCY_WRITE.reset(token)
+
+
+@contextmanager
+def _ecm_skip_version_bump():
+    token = _SKIP_VERSION_BUMP.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_VERSION_BUMP.reset(token)
 
 
 class SaleOrder(models.Model):
@@ -38,6 +92,8 @@ class SaleOrder(models.Model):
         compute='_compute_ecm_order_statuses',
         store=True,
         readonly=False,
+        tracking=True,
+        copy=False,
         default='not_started',
     )
 
@@ -87,6 +143,10 @@ class SaleOrder(models.Model):
             else:
                 order.ecm_payment_status = 'unpaid'
 
+            prev_status = order.ecm_fulfillment_status
+            if prev_status == 'delivered' and not _ALLOW_FULFILLMENT_RESET.get():
+                order.ecm_fulfillment_status = 'delivered'
+                continue
             product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
             total_ordered = sum(product_lines.mapped('product_uom_qty'))
             total_delivered = sum(product_lines.mapped('qty_delivered'))
@@ -96,6 +156,8 @@ class SaleOrder(models.Model):
                 order.ecm_fulfillment_status = 'partial'
             elif order.picking_ids.filtered(lambda p: p.state == 'assigned'):
                 order.ecm_fulfillment_status = 'reserved'
+            elif prev_status in ('packed', 'shipping', 'failed') and not _ALLOW_FULFILLMENT_RESET.get():
+                order.ecm_fulfillment_status = prev_status
             else:
                 order.ecm_fulfillment_status = 'not_started'
 
@@ -110,9 +172,10 @@ class SaleOrder(models.Model):
 
     def _ecm_bump_snapshot_version(self):
         for order in self.filtered(lambda o: o.state in ('draft', 'sent')):
-            order.with_context(ecm_allow_version_write=True, ecm_skip_version_bump=True).write({
-                'ecm_snapshot_version': order.ecm_snapshot_version + 1,
-            })
+            with _ecm_allow_version_write(), _ecm_skip_version_bump():
+                order.write({
+                    'ecm_snapshot_version': order.ecm_snapshot_version + 1,
+                })
             stale_snaps = order.ecm_snapshot_ids.sudo().filtered(lambda s: s.state in ('draft', 'validated'))
             if stale_snaps:
                 stale_snaps.action_expire()
@@ -123,35 +186,63 @@ class SaleOrder(models.Model):
     @api.model_create_multi
     def create(self, vals_list):
         for vals in vals_list:
-            if vals.get('ecm_price_snapshot') and not self.env.context.get('ecm_allow_snapshot_write'):
+            if vals.get('ecm_price_snapshot') and not _ALLOW_SNAPSHOT_WRITE.get():
                 raise UserError(_('Price snapshot is system-managed and cannot be set manually.'))
-            if vals.get('ecm_payment_idempotency_key') and not self.env.context.get('ecm_allow_idempotency_write'):
+            if vals.get('ecm_payment_idempotency_key') and not _ALLOW_IDEMPOTENCY_WRITE.get():
                 raise UserError(_('Payment idempotency key is system-managed and cannot be set manually.'))
-            if 'ecm_snapshot_version' in vals and vals['ecm_snapshot_version'] != 1 and not (self.env.su or self.env.context.get('ecm_allow_version_write')):
+            if 'ecm_snapshot_version' in vals and vals['ecm_snapshot_version'] != 1 and not (self.env.su or _ALLOW_VERSION_WRITE.get()):
                 raise UserError(_('Snapshot version is system-managed.'))
         return super().create(vals_list)
 
     def write(self, vals):
-        if 'ecm_price_snapshot' in vals and not self.env.context.get('ecm_allow_snapshot_write'):
+        if 'ecm_price_snapshot' in vals and not _ALLOW_SNAPSHOT_WRITE.get():
             raise UserError(_('Price snapshot is system-managed and cannot be modified directly.'))
-        if 'ecm_payment_idempotency_key' in vals and not self.env.context.get('ecm_allow_idempotency_write'):
+        if 'ecm_payment_idempotency_key' in vals and not _ALLOW_IDEMPOTENCY_WRITE.get():
             raise UserError(_('Payment idempotency key is system-managed and cannot be modified directly.'))
-        if 'ecm_snapshot_version' in vals and not self.env.context.get('ecm_allow_version_write'):
+        if 'ecm_snapshot_version' in vals and not _ALLOW_VERSION_WRITE.get():
             raise UserError(_('Snapshot version is system-managed and cannot be modified directly.'))
         res = super().write(vals)
-        if 'order_line' in vals and not self.env.context.get('ecm_skip_version_bump'):
+        if 'order_line' in vals and not _SKIP_VERSION_BUMP.get():
             self._ecm_bump_snapshot_version()
         return res
 
-    def _ecm_get_product_server_price(self, product):
+    def _ecm_get_product_server_price(self, product, qty=1.0, uom=None):
         self.ensure_one()
-        server_price = product.lst_price
+        company = self.company_id or self.env.company
+        product = product.with_company(company)
+        try:
+            safe_qty = float(qty)
+            if isinstance(qty, bool) or not math.isfinite(safe_qty) or safe_qty <= 0.0:
+                safe_qty = 1.0
+        except (TypeError, ValueError):
+            safe_qty = 1.0
+        if self.pricelist_id:
+            try:
+                kwargs = {
+                    'uom': uom or product.uom_id,
+                    'date': self.date_order or fields.Date.context_today(self),
+                }
+                if self.currency_id:
+                    kwargs['currency'] = self.currency_id
+                return float(self.pricelist_id.with_company(company)._get_product_price(
+                    product, safe_qty, **kwargs
+                ))
+            except (AttributeError, KeyError, TypeError, ValueError):
+                pass
         if hasattr(product, '_get_combination_info_variant'):
             try:
-                server_price = product._get_combination_info_variant()['price']
+                return float(product._get_combination_info_variant()['price'])
             except (RuntimeError, AttributeError):
-                server_price = product.lst_price
-        return server_price
+                pass
+        base_price = float(product.lst_price)
+        if self.currency_id and product.currency_id and product.currency_id != self.currency_id:
+            base_price = float(product.currency_id._convert(
+                base_price,
+                self.currency_id,
+                company,
+                self.date_order or fields.Date.context_today(self),
+            ))
+        return base_price
 
     def _ecm_build_price_snapshot(self):
         self.ensure_one()
@@ -162,7 +253,7 @@ class SaleOrder(models.Model):
                 'product_id': line.product_id.id,
                 'qty': line.product_uom_qty,
                 'price_unit': line.price_unit,
-                'server_price': self._ecm_get_product_server_price(line.product_id),
+                'server_price': self._ecm_get_product_server_price(line.product_id, qty=line.product_uom_qty, uom=line.product_uom_id),
             })
         return json.dumps({
             'version': self.ecm_snapshot_version,
@@ -174,10 +265,47 @@ class SaleOrder(models.Model):
     def ecm_verify_server_prices(self):
         for order in self:
             for line in order.order_line.filtered(lambda l: not l.display_type and l.product_id):
-                if line.product_uom_qty <= 0:
+                qty = float(line.product_uom_qty)
+                price = float(line.price_unit)
+                if not math.isfinite(qty) or qty <= 0:
                     raise ValidationError(_('Product quantity must be greater than 0.'))
-                if line.price_unit < 0:
+                if not math.isfinite(price) or price < 0:
                     raise ValidationError(_('Unit price cannot be negative.'))
+
+    def _ecm_lock_stock_products(self, check_stock=False):
+        for order in self:
+            product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
+            if not product_lines:
+                continue
+            qty_by_product = {}
+            for line in product_lines:
+                product = line.product_id.with_company(order.company_id)
+                is_storable = (
+                    bool(product.is_storable)
+                    if 'is_storable' in product._fields
+                    else (product.type == 'product')
+                )
+                if is_storable:
+                    qty_by_product[product.id] = qty_by_product.get(product.id, 0.0) + float(line.product_uom_qty)
+            if not qty_by_product:
+                continue
+            product_ids = sorted(qty_by_product.keys())
+            self.env.flush_all()
+            self.env.cr.execute(
+                'SELECT id FROM product_product WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE',
+                (product_ids,),
+            )
+            locked = self.env['product.product'].sudo().with_company(order.company_id).browse(product_ids)
+            locked.invalidate_recordset(['free_qty', 'virtual_available'])
+            if check_stock:
+                for product in locked:
+                    available = float(product.free_qty if 'free_qty' in product._fields else product.virtual_available)
+                    needed = qty_by_product[product.id]
+                    if not math.isfinite(needed) or needed > available + 1e-6:
+                        raise UserError(
+                            _('Insufficient available stock for %s (requested %.2f, available %.2f).')
+                            % (product.display_name, needed, available)
+                        )
 
     def ecm_create_cart_snapshot(self, business_key, expected_version=None):
         self.ensure_one()
@@ -201,8 +329,11 @@ class SaleOrder(models.Model):
         for order in self:
             if order.ecm_requires_manual_review and not is_manager:
                 raise UserError(_('Order %s requires manual AI review approval before confirmation.') % (order.name,))
+            if order.website_id or order.ecm_snapshot_ids or self.env.context.get('ecm_enforce_stock_lock'):
+                order._ecm_lock_stock_products(check_stock=True)
             if not order.ecm_price_snapshot:
-                order.with_context(ecm_allow_snapshot_write=True).write({'ecm_price_snapshot': order._ecm_build_price_snapshot()})
+                with _ecm_allow_snapshot_write():
+                    order.write({'ecm_price_snapshot': order._ecm_build_price_snapshot()})
         return super().action_confirm()
 
     def ecm_verify_webhook_signature(self, payload_bytes, signature):
@@ -217,7 +348,7 @@ class SaleOrder(models.Model):
             )
         secret = (website.ecm_payment_webhook_secret or '').strip() if website else ''
         if not secret:
-            return True
+            return False
         if not signature:
             return False
         expected = hmac.new(secret.encode('utf-8'), payload_bytes, hashlib.sha256).hexdigest()
@@ -225,7 +356,7 @@ class SaleOrder(models.Model):
 
     def ecm_register_payment_idempotency(self, idempotency_key):
         self.ensure_one()
-        if not idempotency_key:
+        if idempotency_key is None or isinstance(idempotency_key, bool) or not str(idempotency_key).strip():
             raise UserError(_('Missing payment idempotency key.'))
         digest = hashlib.sha256(str(idempotency_key).strip().encode('utf-8')).hexdigest()
         existing = self.env['sale.order'].sudo().search(
@@ -239,7 +370,8 @@ class SaleOrder(models.Model):
             return {'status': 'duplicate', 'order_id': existing.id if can_view_existing else False}
         if self.ecm_payment_idempotency_key == digest:
             return {'status': 'already_processed', 'order_id': self.id}
-        self.with_context(ecm_allow_idempotency_write=True).write({'ecm_payment_idempotency_key': digest})
+        with _ecm_allow_idempotency_write():
+            self.write({'ecm_payment_idempotency_key': digest})
         return {'status': 'accepted', 'order_id': self.id}
 
     def _ecm_calc_price_drift_ratio(self):
@@ -323,14 +455,16 @@ class SaleOrder(models.Model):
                     task_code = data.get('task_code', default_task)
                     if task_code not in ('ECM-AI-01', 'ECM-AI-02'):
                         task_code = default_task
-                    self.env['ecommerce.ai.review'].with_context(ecm_allow_status_transition=True).create({
-                        'order_id': order.id,
-                        'task_code': task_code,
-                        'risk_score': score,
-                        'status': 'flagged' if score >= threshold else 'pending',
-                        'source_ref': data['source_reference'],
-                        'proposal_summary': data['proposal'],
-                    })
+                    from .ecommerce_ai_review import _ecm_allow_review_transition
+                    with _ecm_allow_review_transition():
+                        self.env['ecommerce.ai.review'].create({
+                            'order_id': order.id,
+                            'task_code': task_code,
+                            'risk_score': score,
+                            'status': 'flagged' if score >= threshold else 'pending',
+                            'source_ref': data['source_reference'],
+                            'proposal_summary': data['proposal'],
+                        })
                 except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
                     order.message_post(body=_('AI review error (%s): %s') % (path, type(exc).__name__))
 
@@ -414,7 +548,7 @@ class SaleOrderLine(models.Model):
     def write(self, vals):
         res = super().write(vals)
         watched = {'product_id', 'product_uom_qty', 'price_unit', 'discount'}
-        if any(k in vals for k in watched) and not self.env.context.get('ecm_skip_version_bump'):
+        if any(k in vals for k in watched) and not _SKIP_VERSION_BUMP.get():
             orders = self.mapped('order_id').filtered(lambda o: o.exists() and o.state in ('draft', 'sent'))
             if orders:
                 orders._ecm_bump_snapshot_version()
