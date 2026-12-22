@@ -14,11 +14,15 @@
         'security/groups.xml',
         'security/ir.model.access.csv',
         'security/rules.xml',
+        'data/ir_config_data.xml',
         'data/cron.xml',
         'views/sale_order_views.xml',
         'views/student_views.xml',
     ],
-    'demo': ['demo/student_demo.xml'],
+    'demo': [
+        'demo/demo_products.xml',
+        'demo/student_demo.xml',
+    ],
     'installable': True,
     'application': False,
 }

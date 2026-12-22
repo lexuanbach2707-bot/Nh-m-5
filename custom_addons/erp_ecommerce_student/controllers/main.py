@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 import json
 from odoo import http
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import AccessError, MissingError, UserError, ValidationError
 from odoo.http import request
+from odoo.addons.sale.controllers.portal import CustomerPortal
+from odoo.addons.website_sale.controllers.main import WebsiteSale
 
 
 class EcommerceOrderGuardController(http.Controller):
@@ -139,3 +141,68 @@ class EcommerceOrderGuardController(http.Controller):
             'payment_status': order.ecm_payment_status, 'fulfillment_status': order.ecm_fulfillment_status,
             'snapshot_version': order.ecm_snapshot_version, 'lines': lines,
         }, status=200)
+
+class WebsiteSaleStudent(WebsiteSale):
+
+    @http.route(['/shop/cart/update'], type='http', auth='public', methods=['POST'], website=True)
+    def cart_update(
+        self,
+        product_id,
+        add_qty=1,
+        set_qty=0,
+        product_custom_attribute_values=None,
+        no_variant_attribute_values=None,
+        **kwargs,
+    ):
+        for forbidden_key in ('price_unit', 'amount', 'price_total', 'price_subtotal'):
+            kwargs.pop(forbidden_key, None)
+
+        try:
+            pid = int(product_id)
+        except (TypeError, ValueError):
+            return request.not_found()
+
+        product = request.env['product.product'].sudo().browse(pid).exists()
+        try:
+            adding = float(add_qty or 0) > 0 or float(set_qty or 0) > 0
+        except (TypeError, ValueError):
+            adding = True
+
+        if adding and (
+            not product
+            or not product.sale_ok
+            or not product.product_tmpl_id.is_published
+            or product.list_price <= 0
+        ):
+            return request.not_found()
+
+        return super().cart_update(
+            pid,
+            add_qty=add_qty,
+            set_qty=set_qty,
+            product_custom_attribute_values=product_custom_attribute_values,
+            no_variant_attribute_values=no_variant_attribute_values,
+            **kwargs,
+        )
+
+
+class CustomerPortalStudent(CustomerPortal):
+
+    @http.route(['/my/orders/<int:order_id>'], type='http', auth='public', website=True)
+    def portal_order_page(
+        self, order_id, report_type=None, access_token=None, message=False, download=False, **kw
+    ):
+        if not request.env.user._is_public() and not access_token:
+            order = request.env['sale.order'].browse(order_id)
+            try:
+                order.check_access('read')
+            except (AccessError, MissingError):
+                return request.redirect('/my')
+        return super().portal_order_page(
+            order_id,
+            report_type=report_type,
+            access_token=access_token,
+            message=message,
+            download=download,
+            **kw,
+        )

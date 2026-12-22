@@ -24,8 +24,21 @@ class SaleOrder(models.Model):
         string='ECM Payment Status', compute='_compute_ecm_order_statuses', store=True,
     )
     ecm_fulfillment_status = fields.Selection(
-        [('not_started', 'Not Started'), ('reserved', 'Reserved'), ('partial', 'Partially Delivered'), ('delivered', 'Delivered')],
-        string='ECM Fulfillment Status', compute='_compute_ecm_order_statuses', store=True,
+        [
+            ('not_started', 'Not Started'),
+            ('reserved', 'Reserved'),
+            ('partial', 'Partially Delivered'),
+            ('delivered', 'Delivered'),
+            ('pending', 'Pending'),
+            ('packed', 'Packed'),
+            ('shipping', 'Shipping'),
+            ('failed', 'Failed'),
+        ],
+        string='ECM Fulfillment Status',
+        compute='_compute_ecm_order_statuses',
+        store=True,
+        readonly=False,
+        default='not_started',
     )
 
     _ecm_payment_idempotency_key_unique = models.Constraint(

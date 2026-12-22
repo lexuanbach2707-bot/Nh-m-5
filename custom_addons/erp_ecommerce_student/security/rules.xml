@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="rule_ecommerce_ai_review_company" model="ir.rule">
+        <field name="name">Ecommerce AI Review: Multi-company</field>
+        <field name="model_id" ref="model_ecommerce_ai_review"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="rule_ecommerce_ai_review_user" model="ir.rule">
+        <field name="name">Ecommerce AI Review: Own records or assigned orders</field>
+        <field name="model_id" ref="model_ecommerce_ai_review"/>
+        <field name="domain_force">['|', ('create_uid', '=', user.id), ('order_id.user_id', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_user')), (4, ref('sales_team.group_sale_salesman'))]"/>
+    </record>
+    <record id="rule_ecommerce_ai_review_manager" model="ir.rule">
+        <field name="name">Ecommerce AI Review: Managers see all</field>
+        <field name="model_id" ref="model_ecommerce_ai_review"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_manager')), (4, ref('sales_team.group_sale_manager'))]"/>
+    </record>
+
+    <record id="rule_ecm_cart_snapshot_company" model="ir.rule">
+        <field name="name">ECM Cart Snapshot: Multi-company</field>
+        <field name="model_id" ref="model_erp_ecommerce_cart_snapshot"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="rule_ecm_cart_snapshot_user" model="ir.rule">
+        <field name="name">ECM Cart Snapshot: Owner only</field>
+        <field name="model_id" ref="model_erp_ecommerce_cart_snapshot"/>
+        <field name="domain_force">['|', ('owner_id', '=', user.id), ('create_uid', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_user')), (4, ref('sales_team.group_sale_salesman'))]"/>
+    </record>
+    <record id="rule_ecm_cart_snapshot_manager" model="ir.rule">
+        <field name="name">ECM Cart Snapshot: Managers see all</field>
+        <field name="model_id" ref="model_erp_ecommerce_cart_snapshot"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_manager')), (4, ref('sales_team.group_sale_manager'))]"/>
+    </record>
+
+    <record id="rule_ecm_return_request_company" model="ir.rule">
+        <field name="name">ECM Return Request: Multi-company</field>
+        <field name="model_id" ref="model_erp_ecommerce_return_request"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="rule_ecm_return_request_user" model="ir.rule">
+        <field name="name">ECM Return Request: Owner only</field>
+        <field name="model_id" ref="model_erp_ecommerce_return_request"/>
+        <field name="domain_force">['|', ('owner_id', '=', user.id), ('create_uid', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_user')), (4, ref('sales_team.group_sale_salesman'))]"/>
+    </record>
+    <record id="rule_ecm_return_request_manager" model="ir.rule">
+        <field name="name">ECM Return Request: Managers see all</field>
+        <field name="model_id" ref="model_erp_ecommerce_return_request"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_manager')), (4, ref('sales_team.group_sale_manager'))]"/>
+    </record>
+
+    <record id="rule_ecm_ai_run_company" model="ir.rule">
+        <field name="name">ECM AI Run: Multi-company</field>
+        <field name="model_id" ref="model_erp_ecommerce_ai_run"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="rule_ecm_ai_run_user" model="ir.rule">
+        <field name="name">ECM AI Run: Owner only</field>
+        <field name="model_id" ref="model_erp_ecommerce_ai_run"/>
+        <field name="domain_force">['|', ('owner_id', '=', user.id), ('create_uid', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_user')), (4, ref('sales_team.group_sale_salesman'))]"/>
+    </record>
+    <record id="rule_ecm_ai_run_manager" model="ir.rule">
+        <field name="name">ECM AI Run: Managers see all</field>
+        <field name="model_id" ref="model_erp_ecommerce_ai_run"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_manager')), (4, ref('sales_team.group_sale_manager'))]"/>
+    </record>
+
+    <record id="rule_ecm_ai_proposal_company" model="ir.rule">
+        <field name="name">ECM AI Proposal: Multi-company</field>
+        <field name="model_id" ref="model_erp_ecommerce_ai_proposal"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="rule_ecm_ai_proposal_user" model="ir.rule">
+        <field name="name">ECM AI Proposal: Owner only</field>
+        <field name="model_id" ref="model_erp_ecommerce_ai_proposal"/>
+        <field name="domain_force">['|', ('owner_id', '=', user.id), ('create_uid', '=', user.id)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_user')), (4, ref('sales_team.group_sale_salesman'))]"/>
+    </record>
+    <record id="rule_ecm_ai_proposal_manager" model="ir.rule">
+        <field name="name">ECM AI Proposal: Managers see all</field>
+        <field name="model_id" ref="model_erp_ecommerce_ai_proposal"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="groups" eval="[(4, ref('erp_ecommerce_student.group_ecm_student_manager')), (4, ref('sales_team.group_sale_manager'))]"/>
+    </record>
+</odoo>

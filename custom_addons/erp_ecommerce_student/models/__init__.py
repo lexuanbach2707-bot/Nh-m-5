@@ -5,5 +5,5 @@ from . import partner_ext
 from . import cart_snapshot
 from . import return_request
 from . import ai_run_proposal
+from . import sale_order
 from . import sale_order_ext
-from . import ai_v2_service
