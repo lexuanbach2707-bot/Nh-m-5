@@ -48,7 +48,14 @@ class SaleOrder(models.Model):
 
     def _ecm_get_ai_config(self):
         self.ensure_one()
-        website = (self.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+        website = self.website_id.sudo()
+        if website and website.company_id and self.company_id and website.company_id != self.company_id:
+            website = self.env['website']
+        if not website:
+            website = (
+                self.env['website'].sudo().search([('company_id', '=', self.company_id.id)], limit=1)
+                or self.env['website'].sudo().search([('company_id', '=', False)], limit=1)
+            )
         endpoint = (website.ecm_ai_model_endpoint or '').rstrip('/') if website else ''
         threshold = website.ecm_ai_risk_threshold if website and website.ecm_ai_risk_threshold > 0 else 0.7
         return endpoint, threshold
@@ -200,7 +207,14 @@ class SaleOrder(models.Model):
 
     def ecm_verify_webhook_signature(self, payload_bytes, signature):
         self.ensure_one()
-        website = (self.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+        website = self.website_id.sudo()
+        if website and website.company_id and self.company_id and website.company_id != self.company_id:
+            return False
+        if not website:
+            website = (
+                self.env['website'].sudo().search([('company_id', '=', self.company_id.id)], limit=1)
+                or self.env['website'].sudo().search([('company_id', '=', False)], limit=1)
+            )
         secret = (website.ecm_payment_webhook_secret or '').strip() if website else ''
         if not secret:
             return True
@@ -242,10 +256,21 @@ class SaleOrder(models.Model):
             return 0.0
 
     def action_run_ecm_ai_review(self):
+        self.check_access('write')
         for order in self:
-            website = (order.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+            website = order.website_id.sudo()
+            if website and website.company_id and website.company_id != order.company_id:
+                raise UserError(_('Order website belongs to a different company.'))
+            if not website:
+                website = (
+                    self.env['website'].sudo().search([('company_id', '=', order.company_id.id)], limit=1)
+                    or self.env['website'].sudo().search([('company_id', '=', False)], limit=1)
+                )
             if website and not website.ecm_feature_enabled:
                 raise UserError(_('Ecommerce custom features are currently disabled by configuration.'))
+            ai_enabled = self.env['ir.config_parameter'].sudo().get_param('erp_ecommerce_student.ai_enabled', '0')
+            if str(ai_enabled).strip().lower() not in ('1', 'true'):
+                raise UserError(_('AI features are disabled. Enable erp_ecommerce_student.ai_enabled before running AI review.'))
             endpoint, threshold = order._ecm_get_ai_config()
             if not endpoint:
                 order.message_post(body=_('Missing ecm_ai_model_endpoint configuration on Website.'))
@@ -255,41 +280,59 @@ class SaleOrder(models.Model):
             product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
             line_count = len(product_lines)
             total_qty = sum(product_lines.mapped('product_uom_qty'))
-            is_new_customer = 1
-            if order.partner_id:
-                past_orders = self.env['sale.order'].search_count([
-                    ('id', '!=', order.id), ('partner_id', '=', order.partner_id.id), ('state', 'in', ['sale', 'done']),
-                ])
-                is_new_customer = 1 if past_orders == 0 else 0
-
             tasks = [
                 ('ECM-AI-01', '/predict/ecm-ai-01', {
                     'order_name': order.name or '', 'amount_total': order._ecm_amount_to_usd(),
                     'line_count': int(line_count), 'total_qty': float(total_qty),
                     'price_drift_ratio': float(order._ecm_calc_price_drift_ratio()),
                 }),
-                ('ECM-AI-02', '/predict/ecm-ai-02', {
+            ]
+            if order.partner_id and order.partner_id.ecm_ai_consent:
+                past_orders = self.env['sale.order'].search_count([
+                    ('id', '!=', order.id),
+                    ('partner_id', '=', order.partner_id.id),
+                    ('company_id', '=', order.company_id.id),
+                    ('state', 'in', ['sale', 'done']),
+                ])
+                is_new_customer = 1 if past_orders == 0 else 0
+                tasks.append(('ECM-AI-02', '/predict/ecm-ai-02', {
                     'order_name': order.name or '', 'amount_total': order._ecm_amount_to_usd(),
                     'line_count': int(line_count), 'total_qty': float(total_qty),
                     'is_new_customer': int(is_new_customer),
-                }),
-            ]
+                }))
+            else:
+                order.message_post(body=_('Skipped ECM-AI-02 review: customer has not consented to AI personalization.'))
             for default_task, path, payload in tasks:
                 try:
-                    resp = requests.post(f'{endpoint}{path}', json=payload, timeout=5)
+                    resp = requests.post(
+                        f"{endpoint.rstrip('/')}{path}",
+                        json=payload,
+                        timeout=5,
+                        allow_redirects=False,
+                    )
+                    if 300 <= resp.status_code < 400:
+                        raise requests.RequestException('Redirects are not allowed for internal AI endpoints.')
                     resp.raise_for_status()
                     data = resp.json()
-                    score = max(0.0, min(1.0, float(data.get('score', 0.0))))
+                    if not isinstance(data, dict):
+                        raise ValueError('Invalid JSON payload from AI endpoint.')
+                    raw_score = float(data.get('score', 0.0))
+                    if raw_score != raw_score or raw_score in (float('inf'), float('-inf')):
+                        raise ValueError('Invalid non-finite score from AI endpoint.')
+                    score = max(0.0, min(1.0, raw_score))
+                    task_code = data.get('task_code', default_task)
+                    if task_code not in ('ECM-AI-01', 'ECM-AI-02'):
+                        task_code = default_task
                     self.env['ecommerce.ai.review'].with_context(ecm_allow_status_transition=True).create({
                         'order_id': order.id,
-                        'task_code': data.get('task_code', default_task),
+                        'task_code': task_code,
                         'risk_score': score,
                         'status': 'flagged' if score >= threshold else 'pending',
                         'source_ref': data['source_reference'],
                         'proposal_summary': data['proposal'],
                     })
-                except (requests.RequestException, ValueError, KeyError) as exc:
-                    order.message_post(body=_('AI review error (%s): %s') % (path, exc))
+                except (requests.RequestException, ValueError, TypeError, KeyError) as exc:
+                    order.message_post(body=_('AI review error (%s): %s') % (path, type(exc).__name__))
 
 
     def _ecm_amount_to_usd(self):
