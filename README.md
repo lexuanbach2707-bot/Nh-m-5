@@ -22,4 +22,4 @@ Triển khai hệ thống Odoo 19.0 Community + PostgreSQL 15 bằng Docker Comp
 - **Hardening (`4958fae`):** `ContextVar` guards, `FOR UPDATE` DB locks, SSRF control-char validation, `return_request` `NaN`/`Inf`/`bool` guard, and pricelist-aware `_ecm_get_product_server_price()` (`qty`/`uom`).
 - **Verification:** 38/38 tests pass across odoo_pr3_test and odoo_pr3_demo_test.
 - **Demo Data:** student_demo.xml (6/6) and demo_products.xml (2/2).
-- **Pending (out of PR #3):** mandatory webhook secret (ECM-FR-03), live payment gateway, stock.picking/ccount.move return/credit-note flow, and full AI training/service pipeline.
+- **Pending (out of PR #3):** mandatory webhook secret (`ECM-FR-03`), live payment gateway, `stock.picking`/`account.move` return/credit-note flow, and full AI training/service pipeline.
