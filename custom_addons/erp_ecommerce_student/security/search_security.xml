@@ -1,0 +1,20 @@
+<odoo>
+    <record id="group_search_reviewer" model="res.groups">
+        <field name="name">Ecommerce AI Search Reviewer</field>
+        <field name="implied_ids" eval="[(4, ref('base.group_user'))]"/>
+    </record>
+    <record id="access_search_proposal" model="ir.model.access">
+        <field name="name">search.proposal.reviewer</field>
+        <field name="model_id" ref="model_erp_ecommerce_search_proposal"/>
+        <field name="group_id" ref="group_search_reviewer"/>
+        <field name="perm_read" eval="True"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="rule_search_proposal_company" model="ir.rule">
+        <field name="name">AI search proposal: company</field>
+        <field name="model_id" ref="model_erp_ecommerce_search_proposal"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+</odoo>

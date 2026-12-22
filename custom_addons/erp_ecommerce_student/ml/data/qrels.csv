@@ -1,0 +1,55 @@
+query_id,split,lang,query,product_id,label
+q001,train,en,wireless headphones,p01,2
+q002,train,vi,tai nghe không dây,p01,2
+q003,dev,vi,headphones chống ồn,p01,2
+q004,test,en,noise cancelling headset,p01,2
+q005,train,en,wired earphones,p02,2
+q006,train,vi,tai nghe cắm dây,p02,2
+q007,dev,vi,tai nghe giá rẻ có dây,p02,2
+q008,test,en,cheap wired earbuds,p02,2
+q009,train,en,wireless mouse,p03,2
+q010,train,vi,chuột máy tính bấm êm,p03,2
+q011,dev,en,silent mouse,p03,2
+q012,test,vi,chuột không dây yên tĩnh,p03,2
+q013,train,en,mechanical keyboard,p04,2
+q014,train,vi,bàn phím chơi game,p04,2
+q015,dev,en,gaming keyboard RGB,p04,2
+q016,test,vi,bàn phím cơ có đèn,p04,2
+q017,train,en,thermos bottle,p05,2
+q018,train,vi,bình nước giữ nóng,p05,2
+q019,dev,en,insulated water bottle,p05,2
+q020,test,vi,bình đựng nước giữ lạnh,p05,2
+q021,train,en,laptop backpack,p06,2
+q022,train,vi,balo đựng máy tính,p06,2
+q023,dev,en,waterproof bag for laptop,p06,2
+q024,test,vi,cặp đeo lưng chống thấm,p06,2
+q025,train,en,desk lamp,p07,2
+q026,train,vi,đèn đọc sách,p07,2
+q027,dev,en,study light,p07,2
+q028,test,vi,đèn làm việc chỉnh sáng,p07,2
+q029,train,en,power bank,p08,2
+q030,train,vi,pin sạc dự phòng,p08,2
+q031,dev,en,portable phone charger,p08,2
+q032,test,vi,sạc điện thoại khi đi du lịch,p08,2
+q033,train,en,running shoes,p09,2
+q034,train,vi,giày thể thao chạy,p09,2
+q035,dev,en,jogging sneakers,p09,2
+q036,test,vi,giày tập chạy đế êm,p09,2
+q037,train,en,raincoat,p10,2
+q038,train,vi,quần áo đi mưa,p10,2
+q039,dev,en,rain jacket for motorbike,p10,2
+q040,test,vi,đồ che mưa đi xe,p10,2
+q041,train,en,air fryer,p11,2
+q042,train,vi,nồi nướng không cần dầu,p11,2
+q043,dev,en,oil free cooker,p11,2
+q044,test,vi,máy chiên ít dầu mỡ,p11,2
+q045,train,en,portable blender,p12,2
+q046,train,vi,máy xay trái cây,p12,2
+q047,dev,en,smoothie maker,p12,2
+q048,test,vi,máy làm sinh tố mini,p12,2
+q049,train,vi,xe ô tô điện,,0
+q050,train,en,piano grand,,0
+q051,dev,vi,tủ lạnh side by side,,0
+q052,dev,en,plane ticket,,0
+q053,test,vi,thức ăn cho mèo,,0
+q054,test,en,diamond ring,,0
