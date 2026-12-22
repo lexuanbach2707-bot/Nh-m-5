@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+    <record id="demo_ecm_partner_01" model="res.partner">
+        <field name="name">ECM Demo Customer</field>
+    </record>
+
+    <record id="demo_ecm_product_01" model="product.product">
+        <field name="name">ECM Demo Service</field>
+        <field name="type">service</field>
+        <field name="list_price">100.0</field>
+    </record>
+
+    <record id="demo_ecm_sale_order_01" model="sale.order">
+        <field name="partner_id" ref="demo_ecm_partner_01"/>
+        <field name="note">Synthetic demo order for ECM-AI-01/02 verification.</field>
+    </record>
+
+    <record id="demo_ecm_sale_order_line_01" model="sale.order.line">
+        <field name="order_id" ref="demo_ecm_sale_order_01"/>
+        <field name="product_id" ref="demo_ecm_product_01"/>
+        <field name="product_uom_qty">2</field>
+        <field name="price_unit">100.0</field>
+    </record>
+
+    <record id="demo_ecm_ai_review_01" model="ecommerce.ai.review">
+        <field name="order_id" ref="demo_ecm_sale_order_01"/>
+        <field name="task_code">ECM-AI-01</field>
+        <field name="risk_score">0.85</field>
+        <field name="status">flagged</field>
+        <field name="source_ref">demo_synthetic_ecm_ai_01_v1</field>
+        <field name="proposal_summary">Synthetic demo record (non-trained legacy review): ECM-AI-01 semantic product search and purchase-constraint matching check flagged for manual review.</field>
+    </record>
+
+    <record id="demo_ecm_ai_review_02" model="ecommerce.ai.review">
+        <field name="order_id" ref="demo_ecm_sale_order_01"/>
+        <field name="task_code">ECM-AI-02</field>
+        <field name="risk_score">0.25</field>
+        <field name="status">pending</field>
+        <field name="source_ref">demo_synthetic_ecm_ai_02_v1</field>
+        <field name="proposal_summary">Synthetic demo record (non-trained legacy review): ECM-AI-02 personalized product recommendation by session/customer pending review.</field>
+    </record>
+</odoo>
