@@ -1,0 +1,8 @@
+{
+  "data_sha256": "687aad5c3720100f03d2c8d5ce85640162664fe270ab866ffadd98acda0450de",
+  "seed": 13,
+  "dim": 64,
+  "epochs": 60,
+  "alpha": 0.2,
+  "threshold": 0.04
+}
