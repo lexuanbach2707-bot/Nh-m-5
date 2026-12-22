@@ -28,7 +28,7 @@
         <field name="risk_score">0.85</field>
         <field name="status">flagged</field>
         <field name="source_ref">demo_synthetic_ecm_ai_01_v1</field>
-        <field name="proposal_summary">Synthetic demo finding: price drift check flagged for manual review.</field>
+        <field name="proposal_summary">Synthetic demo record (non-trained legacy review): ECM-AI-01 semantic product search and purchase-constraint matching check flagged for manual review.</field>
     </record>
 
     <record id="demo_ecm_ai_review_02" model="ecommerce.ai.review">
@@ -37,6 +37,6 @@
         <field name="risk_score">0.25</field>
         <field name="status">pending</field>
         <field name="source_ref">demo_synthetic_ecm_ai_02_v1</field>
-        <field name="proposal_summary">Synthetic demo finding: new customer order below risk threshold.</field>
+        <field name="proposal_summary">Synthetic demo record (non-trained legacy review): ECM-AI-02 personalized product recommendation by session/customer pending review.</field>
     </record>
 </odoo>

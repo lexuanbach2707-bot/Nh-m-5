@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import json
+import math
 from odoo import http
 from odoo.exceptions import AccessError, MissingError, UserError, ValidationError
 from odoo.http import request
@@ -20,6 +21,15 @@ class EcommerceOrderGuardController(http.Controller):
         website = ((order.website_id if order else False) or request.env['website'].sudo().search([], limit=1)).sudo()
         return bool(website.ecm_feature_enabled) if website else True
 
+    def _can_access_order(self, user, order):
+        if order.company_id and order.company_id not in user.company_ids:
+            return False
+        if user.has_group('sales_team.group_sale_salesman'):
+            return order.with_user(user).with_context(
+                allowed_company_ids=user.company_ids.ids
+            ).has_access('read')
+        return order.partner_id == user.partner_id
+
     @http.route('/shop/ecm/add-guard', type='http', auth='public', methods=['POST'], csrf=False)
     def add_guard(self, **kwargs):
         if request.env.user._is_public():
@@ -30,7 +40,7 @@ class EcommerceOrderGuardController(http.Controller):
         try:
             product_id = int(payload.get('product_id'))
             qty = float(payload.get('quantity', 1.0))
-            if product_id <= 0 or qty <= 0:
+            if product_id <= 0 or not math.isfinite(qty) or qty <= 0:
                 raise ValueError('Invalid product_id or quantity')
         except (TypeError, ValueError):
             return self._json_response({'error': 'Invalid product_id or quantity'}, status=400)
@@ -41,19 +51,41 @@ class EcommerceOrderGuardController(http.Controller):
             return self._json_response({'error': 'Unpublished product cannot be ordered'}, status=403)
         user = request.env.user
         raw_order_id = payload.get('order_id')
-        if raw_order_id:
+        created_new_order = False
+        if raw_order_id not in (None, False, ''):
             try:
                 order_id = int(raw_order_id)
+                if order_id <= 0:
+                    raise ValueError('order_id must be positive')
             except (TypeError, ValueError):
                 return self._json_response({'error': 'Invalid order_id'}, status=400)
             order = request.env['sale.order'].sudo().browse(order_id).exists()
             if not order:
                 return self._json_response({'error': 'Order not found'}, status=404)
-            if not user.has_group('sales_team.group_sale_salesman') and order.partner_id != user.partner_id:
+            if not self._is_feature_enabled(order):
+                return self._json_response({'error': 'Feature disabled'}, status=503)
+            if not self._can_access_order(user, order):
                 return self._json_response({'error': 'Forbidden'}, status=403)
+            if order.state not in ('draft', 'sent'):
+                return self._json_response({'error': 'Order cannot be modified in current state'}, status=409)
         else:
-            order = request.env['sale.order'].sudo().create({'partner_id': user.partner_id.id})
+            if not math.isfinite(float(product.list_price or 0.0)) or float(product.list_price or 0.0) <= 0:
+                return self._json_response({'error': 'Invalid server price'}, status=400)
+            website = request.env['website'].sudo().search([], limit=1)
+            order_vals = {'partner_id': user.partner_id.id}
+            if website and (not website.company_id or website.company_id in user.company_ids):
+                order_vals['website_id'] = website.id
+            order = request.env['sale.order'].sudo().create(order_vals)
+            created_new_order = True
+        if order.company_id and product.company_id and product.company_id != order.company_id:
+            if created_new_order:
+                order.unlink()
+            return self._json_response({'error': 'Product does not belong to order company'}, status=403)
         server_price = float(order._ecm_get_product_server_price(product))
+        if not math.isfinite(server_price) or server_price <= 0:
+            if created_new_order:
+                order.unlink()
+            return self._json_response({'error': 'Invalid server price'}, status=400)
         line = request.env['sale.order.line'].sudo().create({
             'order_id': order.id, 'product_id': product.id, 'product_uom_qty': qty, 'price_unit': server_price,
         })
@@ -82,7 +114,7 @@ class EcommerceOrderGuardController(http.Controller):
         if not self._is_feature_enabled(order):
             return self._json_response({'error': 'Feature disabled'}, status=503)
         user = request.env.user
-        if not user.has_group('sales_team.group_sale_salesman') and order.partner_id != user.partner_id:
+        if not self._can_access_order(user, order):
             return self._json_response({'error': 'Forbidden'}, status=403)
         try:
             order.ecm_verify_server_prices()
@@ -96,13 +128,16 @@ class EcommerceOrderGuardController(http.Controller):
         raw_body = request.httprequest.get_data() or b''
         signature = request.httprequest.headers.get('X-ECM-Signature', '')
         payload = request.httprequest.get_json(silent=True) or kwargs
+        if not isinstance(payload, dict):
+            return self._json_response({'error': 'Invalid payload'}, status=400)
         try:
             order_id = int(payload.get('order_id'))
             if order_id <= 0:
                 raise ValueError('Invalid order_id')
         except (TypeError, ValueError):
             return self._json_response({'error': 'Invalid order_id'}, status=400)
-        idempotency_key = (payload.get('idempotency_key') or '').strip()
+        raw_key = payload.get('idempotency_key')
+        idempotency_key = raw_key.strip() if isinstance(raw_key, str) else ''
         if not idempotency_key:
             return self._json_response({'error': 'Missing idempotency_key'}, status=400)
         order = request.env['sale.order'].sudo().browse(order_id).exists()
@@ -126,7 +161,7 @@ class EcommerceOrderGuardController(http.Controller):
         if not order:
             return self._json_response({'error': 'Order not found'}, status=404)
         user = request.env.user
-        if not user.has_group('sales_team.group_sale_salesman') and order.partner_id != user.partner_id:
+        if not self._can_access_order(user, order):
             return self._json_response({'error': 'Forbidden'}, status=403)
         lines = [
             {
@@ -164,15 +199,32 @@ class WebsiteSaleStudent(WebsiteSale):
 
         product = request.env['product.product'].sudo().browse(pid).exists()
         try:
-            adding = float(add_qty or 0) > 0 or float(set_qty or 0) > 0
+            add_val = float(add_qty or 0)
+            set_val = float(set_qty or 0)
+            adding = (
+                not math.isfinite(add_val)
+                or not math.isfinite(set_val)
+                or add_val > 0
+                or set_val > 0
+            )
         except (TypeError, ValueError):
             adding = True
 
+        website = getattr(request, 'website', False)
+        wrong_company = bool(
+            product
+            and website
+            and website.company_id
+            and product.company_id
+            and product.company_id != website.company_id
+        )
         if adding and (
             not product
             or not product.sale_ok
             or not product.product_tmpl_id.is_published
+            or not math.isfinite(float(product.list_price or 0.0))
             or product.list_price <= 0
+            or wrong_company
         ):
             return request.not_found()
 

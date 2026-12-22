@@ -219,8 +219,8 @@ class SaleOrder(models.Model):
         )
         if existing:
             can_view_existing = (
-                self.env.user.has_group('sales_team.group_sale_salesman')
-                or existing.partner_id == self.env.user.partner_id
+                (not existing.company_id or existing.company_id in self.env.user.company_ids)
+                and existing.with_user(self.env.user).has_access('read')
             )
             return {'status': 'duplicate', 'order_id': existing.id if can_view_existing else False}
         if self.ecm_payment_idempotency_key == digest:

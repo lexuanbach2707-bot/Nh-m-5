@@ -85,16 +85,22 @@ class TestEcommerceStudentCore(TransactionCase):
         product = self._create_storable_product('SKU-A-EX', price=26.0, stock_qty=1.0, published=True)
         order = self._create_order(product, qty=2.0, price_unit=25.0, user=self.user_a)
         orig_state, orig_total = order.state, order.amount_total
+        orig_line_ids, orig_partner_id = order.order_line.ids, order.partner_id.id
         snap_v1 = order.with_user(self.user_a).ecm_create_cart_snapshot('SNAP-EX-V1')
         snap_v1.with_user(self.user_a).action_validate()
         self.assertEqual(snap_v1.state, 'rejected')
         issue_codes = {item['code'] for item in json.loads(snap_v1.issues_json)}
         self.assertIn('OUT_OF_STOCK', issue_codes)
         self.assertIn('PRICE_CHANGED', issue_codes)
-        self.assertEqual(order.state, orig_state)
-        self.assertEqual(order.amount_total, orig_total)
         with self.assertRaises(UserError):
             snap_v1.with_user(self.user_a).action_confirm_snapshot()
+        self.assertEqual(order.state, orig_state)
+        self.assertEqual(order.amount_total, orig_total)
+        self.assertEqual(order.order_line.ids, orig_line_ids)
+        self.assertEqual(order.partner_id.id, orig_partner_id)
+        self.assertEqual(snap_v1.order_id.id, order.id)
+        self.assertFalse(order.picking_ids)
+        self.assertFalse(order.invoice_ids)
 
     def test_03_examples_version_v1_to_v2_expires_stale_snapshot(self):
         product = self._create_storable_product('SKU-A-VER', price=26.0, stock_qty=3.0, published=True)

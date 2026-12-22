@@ -110,8 +110,17 @@ class EcommerceAiRun(models.Model):
         )
         if not has_group:
             return False, 'Owner permissions revoked before job execution.'
-        if self.order_id and self.order_id.sudo().ecm_snapshot_version != self.source_version:
-            return False, 'Source order version changed before job execution.'
+        if self.order_id:
+            order_sudo = self.order_id.sudo()
+            if order_sudo.company_id and order_sudo.company_id not in owner.company_ids:
+                return False, 'Owner no longer belongs to source order company.'
+            order_as_owner = self.order_id.with_user(owner).with_context(
+                allowed_company_ids=owner.company_ids.ids
+            )
+            if not order_as_owner.has_access('read'):
+                return False, 'Owner read access to source order was revoked.'
+            if order_sudo.ecm_snapshot_version != self.source_version:
+                return False, 'Source order version changed before job execution.'
         if self.task_code == 'ECM-AI-02' and self.partner_id and not self.partner_id.sudo().ecm_ai_consent:
             return False, 'Customer has not granted or revoked AI personalization consent.'
         return True, ''
@@ -142,7 +151,15 @@ class EcommerceAiRun(models.Model):
             path = '/predict/ecm-ai-01' if run.task_code == 'ECM-AI-01' else '/predict/ecm-ai-02'
             try:
                 payload = json.loads(run.input_snapshot or '{}')
-                resp = requests.post(f'{base_url}{path}', json=payload, timeout=5)
+                resp = requests.post(
+                    f'{base_url}{path}',
+                    json=payload,
+                    timeout=5,
+                    allow_redirects=False,
+                )
+                status_code = getattr(resp, 'status_code', None)
+                if isinstance(status_code, int) and 300 <= status_code < 400:
+                    raise requests.RequestException('Redirects from internal AI endpoint are prohibited.')
                 resp.raise_for_status()
                 data = resp.json()
             except (requests.RequestException, ValueError) as exc:

@@ -32,10 +32,23 @@ class Website(models.Model):
     @api.model
     def _ecm_validate_internal_endpoint(self, endpoint):
         url = (endpoint or '').strip()
+        if any(ch in url for ch in ('\r', '\n', ' ', '\t')):
+            raise ValidationError(_('AI endpoint must not contain whitespace or control characters.'))
         parsed = urlparse(url)
-        if parsed.scheme not in ('http', 'https') or parsed.hostname not in ALLOWED_INTERNAL_AI_HOSTS:
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValidationError(_('AI endpoint has an invalid port.')) from exc
+        if (
+            parsed.scheme not in ('http', 'https')
+            or parsed.hostname not in ALLOWED_INTERNAL_AI_HOSTS
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
             raise ValidationError(
-                _('AI endpoint must target an approved local/internal host (%s). External cloud APIs are prohibited.')
+                _('AI endpoint must target an approved local/internal host (%s) without credentials, query, or fragment. External cloud APIs are prohibited.')
                 % ', '.join(sorted(ALLOWED_INTERNAL_AI_HOSTS))
             )
         return url.rstrip('/')
