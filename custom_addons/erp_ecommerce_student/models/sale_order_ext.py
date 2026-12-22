@@ -352,7 +352,12 @@ class SaleOrder(models.Model):
         if not signature:
             return False
         expected = hmac.new(secret.encode('utf-8'), payload_bytes, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(expected, str(signature).strip())
+        sig = str(signature or '').strip()
+        if sig.lower().startswith('sha256='):
+            sig = sig.split('=', 1)[1].strip()
+        if not sig:
+            return False
+        return hmac.compare_digest(expected.lower(), sig.lower())
 
     def ecm_register_payment_idempotency(self, idempotency_key):
         self.ensure_one()

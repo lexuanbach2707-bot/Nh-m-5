@@ -40,6 +40,8 @@ class EcommerceReturnRequest(models.Model):
         [('draft', 'Submitted'), ('approved', 'Return Approved'), ('received', 'Goods Received'), ('rejected', 'Rejected')],
         string='Return Status', default='draft', required=True, index=True,
     )
+    return_picking_id = fields.Many2one('stock.picking', string='Return Picking', readonly=True, copy=False)
+    credit_note_id = fields.Many2one('account.move', string='Credit Note', readonly=True, copy=False)
     refund_state = fields.Selection(
         [('none', 'Not Requested'), ('pending', 'Pending Reconciliation'), ('refunded', 'Refunded'), ('failed', 'Failed')],
         string='Refund Status', default='none', required=True, index=True,
@@ -227,6 +229,7 @@ class EcommerceReturnRequest(models.Model):
             return self.write(vals)
 
     def action_mark_received(self):
+        self._ecm_link_return_documents()
         if not self._ecm_is_internal_user():
             raise AccessError(_('Only internal ecommerce/sales users can mark goods received.'))
         self.check_access('write')
@@ -285,6 +288,18 @@ class EcommerceReturnRequest(models.Model):
                     })
                     results.append({'status': 'pending_reconciliation', 'return_id': rec.id})
         return results[0] if len(results) == 1 else results
+
+
+    def _ecm_link_return_documents(self):
+        for rec in self:
+            if not rec.order_id:
+                continue
+            if not rec.return_picking_id and hasattr(rec.order_id, 'picking_ids'):
+                pk=rec.order_id.picking_ids.filtered(lambda x: x.picking_type_code=='incoming' and x.state!='cancel')[:1]
+                if pk: rec.write({'return_picking_id': pk.id})
+            if not rec.credit_note_id and hasattr(rec.order_id, 'invoice_ids'):
+                cn=rec.order_id.invoice_ids.filtered(lambda x: x.move_type=='out_refund' and x.state!='cancel')[:1]
+                if cn: rec.write({'credit_note_id': cn.id})
 
     def action_confirm_refund_reconciliation(self, provider_ref=None):
         if not self._ecm_is_manager():
