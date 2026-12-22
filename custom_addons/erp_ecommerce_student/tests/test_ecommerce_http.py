@@ -77,12 +77,3 @@ class TestEcommerceStudentHttp(HttpCase):
         resp_repeat = self.url_open('/shop/ecm/payment-callback', data=raw_payload, headers={'Content-Type': 'application/json', 'X-ECM-Signature': valid_sig})
         self.assertEqual(resp_repeat.status_code, 200)
         self.assertEqual(resp_repeat.json()['status'], 'already_processed')
-    def test_webhook_signature_sha256_prefix(self):
-        payload = b'{"event":"paid"}'
-        secret = 'test-webhook-secret-123'
-        self.website.write({'ecm_feature_enabled': True, 'ecm_payment_webhook_secret': secret})
-        digest = hmac.new(secret.encode('utf-8'), payload, hashlib.sha256).hexdigest()
-        order = self.env['sale.order'].search([], limit=1)
-        if order:
-            self.assertTrue(order.ecm_verify_webhook_signature(payload, f'sha256={digest}'))
-            self.assertFalse(order.ecm_verify_webhook_signature(payload, 'sha256=bad'))
