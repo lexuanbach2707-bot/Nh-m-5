@@ -1,15 +1,86 @@
 <?xml version="1.0" encoding="utf-8"?>
 <odoo>
-    <record id="view_order_form_inherit_ecommerce_student" model="ir.ui.view">
-        <field name="name">sale.order.form.inherit.ecommerce.student</field>
+    <record id="view_order_form_inherit_ecm_ai" model="ir.ui.view">
+        <field name="name">sale.order.form.inherit.ecm.ai</field>
         <field name="model">sale.order</field>
         <field name="inherit_id" ref="sale.view_order_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='payment_term_id']" position="after">
-                <field name="student_note"/>
-                <field name="ai_recommendation_score"/>
-                <field name="ecm_fulfillment_status"/>
-                <field name="ecm_tracking_code"/>
+            <xpath expr="//notebook" position="inside">
+                <page string="Ecommerce AI &amp; Audit" name="ecm_ai_audit">
+                    <group>
+                        <group>
+                            <field name="ecm_snapshot_version" readonly="1"/>
+                            <field name="ecm_payment_status" readonly="1"/>
+                            <field name="ecm_fulfillment_status" readonly="1"/>
+                            <field name="ecm_requires_manual_review" readonly="1"/>
+                            <field name="ecm_payment_idempotency_key" readonly="1"/>
+                        </group>
+                        <group>
+                            <field name="ecm_price_snapshot" readonly="1"/>
+                        </group>
+                    </group>
+                    <button name="action_run_ecm_ai_review" type="object" string="Run Legacy AI Review" class="btn-primary mb-2"/>
+                    <button name="action_queue_ecm_ai_runs" type="object" string="Queue AI Runs" class="btn-secondary mb-2 ms-2"/>
+                    <separator string="Cart &amp; Price Snapshots"/>
+                    <field name="ecm_snapshot_ids" readonly="1">
+                        <list create="false" edit="false" delete="false">
+                            <field name="name"/>
+                            <field name="source_version" string="Ver."/>
+                            <field name="currency_id" column_invisible="True"/>
+                            <field name="snapshot_amount_total" string="Cart Total"/>
+                            <field name="server_amount_total" string="Server Total"/>
+                            <field name="price_diff_amount" string="Diff"/>
+                            <field name="state" widget="badge"/>
+                        </list>
+                    </field>
+                    <separator string="Return &amp; Refund Requests"/>
+                    <field name="ecm_return_request_ids" readonly="1">
+                        <list create="false" edit="false" delete="false">
+                            <field name="name"/>
+                            <field name="order_line_id"/>
+                            <field name="requested_qty" string="Req. Qty"/>
+                            <field name="currency_id" column_invisible="True"/>
+                            <field name="requested_refund_amount" string="Req. Refund"/>
+                            <field name="return_state" widget="badge"/>
+                            <field name="refund_state" widget="badge"/>
+                        </list>
+                    </field>
+                                        <separator string="AI Runs &amp; Queue"/>
+                    <field name="ecm_ai_run_ids" readonly="1">
+                        <list create="false" edit="false" delete="false">
+                            <field name="name"/>
+                            <field name="task_code"/>
+                            <field name="source_version" string="Ver."/>
+                            <field name="attempt_count" string="Tries"/>
+                            <field name="model_version" string="Model"/>
+                            <field name="model_checksum" optional="hide"/>
+                            <field name="state" widget="badge"/>
+                        </list>
+                    </field>
+                    <separator string="AI Proposals"/>
+                    <field name="ecm_ai_proposal_ids" readonly="1">
+                        <list create="false" edit="false" delete="false">
+                            <field name="run_id"/>
+                            <field name="task_code"/>
+                            <field name="source_version" string="Ver."/>
+                            <field name="confidence_score" string="Score"/>
+                            <field name="model_version" string="Model"/>
+                            <field name="model_checksum" optional="hide"/>
+                            <field name="state" widget="badge"/>
+                        </list>
+                    </field>
+                    <separator string="Legacy AI Reviews"/>
+                    <field name="ecm_ai_review_ids">
+                        <list create="false" edit="false" delete="false">
+                            <field name="task_code"/>
+                            <field name="risk_score" string="Score"/>
+                            <field name="risk_level" widget="badge" decoration-danger="risk_level == 'high'" decoration-warning="risk_level == 'medium'" decoration-success="risk_level == 'low'"/>
+                            <field name="status" widget="badge" decoration-danger="status == 'flagged'" decoration-warning="status == 'pending'" decoration-success="status == 'approved'"/>
+                            <field name="source_ref"/>
+                            <field name="proposal_summary"/>
+                        </list>
+                    </field>
+                </page>
             </xpath>
         </field>
     </record>

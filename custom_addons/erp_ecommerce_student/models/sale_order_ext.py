@@ -1,0 +1,365 @@
+# -*- coding: utf-8 -*-
+import hashlib
+import hmac
+import json
+import requests
+from odoo import api, fields, models, _
+from odoo.exceptions import UserError, ValidationError
+
+
+class SaleOrder(models.Model):
+    _inherit = 'sale.order'
+
+    ecm_snapshot_version = fields.Integer(string='Snapshot Version', default=1, copy=False, readonly=True)
+    ecm_price_snapshot = fields.Text(string='Price Snapshot (JSON)', copy=False, readonly=True)
+    ecm_payment_idempotency_key = fields.Char(string='Payment Idempotency Key', copy=False, readonly=True, index=True)
+    ecm_ai_review_ids = fields.One2many('ecommerce.ai.review', 'order_id', string='Legacy AI Reviews')
+    ecm_snapshot_ids = fields.One2many('erp.ecommerce.cart.snapshot', 'order_id', string='Cart & Price Snapshots')
+    ecm_return_request_ids = fields.One2many('erp.ecommerce.return.request', 'order_id', string='Return & Refund Requests')
+    ecm_ai_run_ids = fields.One2many('erp.ecommerce.ai.run', 'order_id', string='AI Runs')
+    ecm_ai_proposal_ids = fields.One2many('erp.ecommerce.ai.proposal', 'order_id', string='AI Proposals')
+    ecm_requires_manual_review = fields.Boolean(string='Requires Manual Review', compute='_compute_ecm_review', store=True)
+    ecm_payment_status = fields.Selection(
+        [('unpaid', 'Unpaid'), ('pending', 'Pending'), ('paid', 'Paid'), ('refunded', 'Refunded')],
+        string='ECM Payment Status', compute='_compute_ecm_order_statuses', store=True,
+    )
+    ecm_fulfillment_status = fields.Selection(
+        [('not_started', 'Not Started'), ('reserved', 'Reserved'), ('partial', 'Partially Delivered'), ('delivered', 'Delivered')],
+        string='ECM Fulfillment Status', compute='_compute_ecm_order_statuses', store=True,
+    )
+
+    _ecm_payment_idempotency_key_unique = models.Constraint(
+        'UNIQUE(ecm_payment_idempotency_key)',
+        'Payment idempotency key must be unique across orders.',
+    )
+
+    def _ecm_get_ai_config(self):
+        self.ensure_one()
+        website = (self.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+        endpoint = (website.ecm_ai_model_endpoint or '').rstrip('/') if website else ''
+        threshold = website.ecm_ai_risk_threshold if website and website.ecm_ai_risk_threshold > 0 else 0.7
+        return endpoint, threshold
+
+    @api.depends('ecm_ai_review_ids.status', 'ecm_ai_review_ids.risk_score')
+    def _compute_ecm_review(self):
+        for order in self:
+            _, threshold = order._ecm_get_ai_config()
+            flagged = order.ecm_ai_review_ids.filtered(
+                lambda r: r.status != 'approved' and (r.status == 'flagged' or r.risk_score >= threshold)
+            )
+            order.ecm_requires_manual_review = bool(flagged)
+
+    @api.depends(
+        'transaction_ids.state', 'invoice_ids.state', 'invoice_ids.payment_state',
+        'picking_ids.state', 'order_line.product_uom_qty', 'order_line.qty_delivered',
+        'ecm_payment_idempotency_key', 'ecm_return_request_ids.refund_state',
+    )
+    def _compute_ecm_order_statuses(self):
+        for order in self:
+            if order.ecm_return_request_ids.filtered(lambda r: r.refund_state == 'refunded'):
+                order.ecm_payment_status = 'refunded'
+            elif order.transaction_ids.filtered(lambda t: t.state == 'done') or order.invoice_ids.filtered(
+                lambda i: i.state == 'posted' and i.payment_state in ('paid', 'in_payment')
+            ):
+                order.ecm_payment_status = 'paid'
+            elif order.transaction_ids.filtered(lambda t: t.state in ('pending', 'authorized')) or order.ecm_payment_idempotency_key:
+                order.ecm_payment_status = 'pending'
+            else:
+                order.ecm_payment_status = 'unpaid'
+
+            product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
+            total_ordered = sum(product_lines.mapped('product_uom_qty'))
+            total_delivered = sum(product_lines.mapped('qty_delivered'))
+            if total_ordered > 0.0 and total_delivered >= total_ordered - 1e-6:
+                order.ecm_fulfillment_status = 'delivered'
+            elif total_delivered > 0.0:
+                order.ecm_fulfillment_status = 'partial'
+            elif order.picking_ids.filtered(lambda p: p.state == 'assigned'):
+                order.ecm_fulfillment_status = 'reserved'
+            else:
+                order.ecm_fulfillment_status = 'not_started'
+
+    @api.constrains('ecm_payment_idempotency_key')
+    def _check_ecm_payment_idempotency_key(self):
+        for order in self:
+            if not order.ecm_payment_idempotency_key:
+                continue
+            dup = self.sudo().search_count([('ecm_payment_idempotency_key', '=', order.ecm_payment_idempotency_key), ('id', '!=', order.id)])
+            if dup:
+                raise ValidationError(_('Payment idempotency key must be unique across orders.'))
+
+    def _ecm_bump_snapshot_version(self):
+        for order in self.filtered(lambda o: o.state in ('draft', 'sent')):
+            order.with_context(ecm_allow_version_write=True, ecm_skip_version_bump=True).write({
+                'ecm_snapshot_version': order.ecm_snapshot_version + 1,
+            })
+            stale_snaps = order.ecm_snapshot_ids.sudo().filtered(lambda s: s.state in ('draft', 'validated'))
+            if stale_snaps:
+                stale_snaps.action_expire()
+            stale_props = order.ecm_ai_proposal_ids.sudo().filtered(lambda p: p.state == 'proposed')
+            if stale_props:
+                stale_props.action_expire(reason='Order lines modified; source version bumped.')
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        for vals in vals_list:
+            if vals.get('ecm_price_snapshot') and not self.env.context.get('ecm_allow_snapshot_write'):
+                raise UserError(_('Price snapshot is system-managed and cannot be set manually.'))
+            if vals.get('ecm_payment_idempotency_key') and not self.env.context.get('ecm_allow_idempotency_write'):
+                raise UserError(_('Payment idempotency key is system-managed and cannot be set manually.'))
+            if 'ecm_snapshot_version' in vals and vals['ecm_snapshot_version'] != 1 and not self.env.context.get('ecm_allow_version_write'):
+                raise UserError(_('Snapshot version is system-managed.'))
+        return super().create(vals_list)
+
+    def write(self, vals):
+        if 'ecm_price_snapshot' in vals and not self.env.context.get('ecm_allow_snapshot_write'):
+            raise UserError(_('Price snapshot is system-managed and cannot be modified directly.'))
+        if 'ecm_payment_idempotency_key' in vals and not self.env.context.get('ecm_allow_idempotency_write'):
+            raise UserError(_('Payment idempotency key is system-managed and cannot be modified directly.'))
+        if 'ecm_snapshot_version' in vals and not self.env.context.get('ecm_allow_version_write'):
+            raise UserError(_('Snapshot version is system-managed and cannot be modified directly.'))
+        res = super().write(vals)
+        if 'order_line' in vals and not self.env.context.get('ecm_skip_version_bump'):
+            self._ecm_bump_snapshot_version()
+        return res
+
+    def _ecm_get_product_server_price(self, product):
+        self.ensure_one()
+        server_price = product.lst_price
+        if hasattr(product, '_get_combination_info_variant'):
+            try:
+                server_price = product._get_combination_info_variant()['price']
+            except (RuntimeError, AttributeError):
+                server_price = product.lst_price
+        return server_price
+
+    def _ecm_build_price_snapshot(self):
+        self.ensure_one()
+        lines = []
+        for line in self.order_line.filtered(lambda l: not l.display_type and l.product_id):
+            lines.append({
+                'line_id': line.id,
+                'product_id': line.product_id.id,
+                'qty': line.product_uom_qty,
+                'price_unit': line.price_unit,
+                'server_price': self._ecm_get_product_server_price(line.product_id),
+            })
+        return json.dumps({
+            'version': self.ecm_snapshot_version,
+            'currency': self.currency_id.name,
+            'amount_total': self.amount_total,
+            'lines': lines,
+        }, ensure_ascii=True)
+
+    def ecm_verify_server_prices(self):
+        for order in self:
+            for line in order.order_line.filtered(lambda l: not l.display_type and l.product_id):
+                if line.product_uom_qty <= 0:
+                    raise ValidationError(_('Product quantity must be greater than 0.'))
+                if line.price_unit < 0:
+                    raise ValidationError(_('Unit price cannot be negative.'))
+
+    def ecm_create_cart_snapshot(self, business_key, expected_version=None):
+        self.ensure_one()
+        existing = self.env['erp.ecommerce.cart.snapshot'].search([('business_key', '=', business_key)], limit=1)
+        if existing:
+            return existing
+        return self.env['erp.ecommerce.cart.snapshot'].create({
+            'order_id': self.id,
+            'business_key': business_key,
+            'source_version': self.ecm_snapshot_version,
+            'expected_version': expected_version if expected_version is not None else self.ecm_snapshot_version,
+        })
+
+    def action_confirm(self):
+        self.ecm_verify_server_prices()
+        is_manager = (
+            self.env.is_superuser()
+            or self.env.user.has_group('erp_ecommerce_student.group_ecm_student_manager')
+            or self.env.user.has_group('sales_team.group_sale_manager')
+        )
+        for order in self:
+            if order.ecm_requires_manual_review and not is_manager:
+                raise UserError(_('Order %s requires manual AI review approval before confirmation.') % (order.name,))
+            if not order.ecm_price_snapshot:
+                order.with_context(ecm_allow_snapshot_write=True).write({'ecm_price_snapshot': order._ecm_build_price_snapshot()})
+        return super().action_confirm()
+
+    def ecm_verify_webhook_signature(self, payload_bytes, signature):
+        self.ensure_one()
+        website = (self.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+        secret = (website.ecm_payment_webhook_secret or '').strip() if website else ''
+        if not secret:
+            return True
+        if not signature:
+            return False
+        expected = hmac.new(secret.encode('utf-8'), payload_bytes, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, str(signature).strip())
+
+    def ecm_register_payment_idempotency(self, idempotency_key):
+        self.ensure_one()
+        if not idempotency_key:
+            raise UserError(_('Missing payment idempotency key.'))
+        digest = hashlib.sha256(str(idempotency_key).strip().encode('utf-8')).hexdigest()
+        existing = self.env['sale.order'].sudo().search(
+            [('ecm_payment_idempotency_key', '=', digest), ('id', '!=', self.id)], limit=1
+        )
+        if existing:
+            can_view_existing = (
+                self.env.user.has_group('sales_team.group_sale_salesman')
+                or existing.partner_id == self.env.user.partner_id
+            )
+            return {'status': 'duplicate', 'order_id': existing.id if can_view_existing else False}
+        if self.ecm_payment_idempotency_key == digest:
+            return {'status': 'already_processed', 'order_id': self.id}
+        self.with_context(ecm_allow_idempotency_write=True).write({'ecm_payment_idempotency_key': digest})
+        return {'status': 'accepted', 'order_id': self.id}
+
+    def _ecm_calc_price_drift_ratio(self):
+        self.ensure_one()
+        if not self.ecm_price_snapshot:
+            return 0.0
+        try:
+            snap = json.loads(self.ecm_price_snapshot)
+            snap_total = float(snap.get('amount_total', self.amount_total))
+            if snap_total <= 0:
+                return 0.0
+            return abs(float(self.amount_total) - snap_total) / snap_total
+        except (ValueError, TypeError):
+            return 0.0
+
+    def action_run_ecm_ai_review(self):
+        for order in self:
+            website = (order.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+            if website and not website.ecm_feature_enabled:
+                raise UserError(_('Ecommerce custom features are currently disabled by configuration.'))
+            endpoint, threshold = order._ecm_get_ai_config()
+            if not endpoint:
+                order.message_post(body=_('Missing ecm_ai_model_endpoint configuration on Website.'))
+                continue
+            self.env['website']._ecm_validate_internal_endpoint(endpoint)
+
+            product_lines = order.order_line.filtered(lambda l: not l.display_type and l.product_id)
+            line_count = len(product_lines)
+            total_qty = sum(product_lines.mapped('product_uom_qty'))
+            is_new_customer = 1
+            if order.partner_id:
+                past_orders = self.env['sale.order'].search_count([
+                    ('id', '!=', order.id), ('partner_id', '=', order.partner_id.id), ('state', 'in', ['sale', 'done']),
+                ])
+                is_new_customer = 1 if past_orders == 0 else 0
+
+            tasks = [
+                ('ECM-AI-01', '/predict/ecm-ai-01', {
+                    'order_name': order.name or '', 'amount_total': order._ecm_amount_to_usd(),
+                    'line_count': int(line_count), 'total_qty': float(total_qty),
+                    'price_drift_ratio': float(order._ecm_calc_price_drift_ratio()),
+                }),
+                ('ECM-AI-02', '/predict/ecm-ai-02', {
+                    'order_name': order.name or '', 'amount_total': order._ecm_amount_to_usd(),
+                    'line_count': int(line_count), 'total_qty': float(total_qty),
+                    'is_new_customer': int(is_new_customer),
+                }),
+            ]
+            for default_task, path, payload in tasks:
+                try:
+                    resp = requests.post(f'{endpoint}{path}', json=payload, timeout=5)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    score = max(0.0, min(1.0, float(data.get('score', 0.0))))
+                    self.env['ecommerce.ai.review'].with_context(ecm_allow_status_transition=True).create({
+                        'order_id': order.id,
+                        'task_code': data.get('task_code', default_task),
+                        'risk_score': score,
+                        'status': 'flagged' if score >= threshold else 'pending',
+                        'source_ref': data['source_reference'],
+                        'proposal_summary': data['proposal'],
+                    })
+                except (requests.RequestException, ValueError, KeyError) as exc:
+                    order.message_post(body=_('AI review error (%s): %s') % (path, exc))
+
+
+    def _ecm_amount_to_usd(self):
+        self.ensure_one()
+        amount = float(self.amount_total)
+        currency = self.currency_id
+        if not currency or currency.name == 'USD' or amount == 0.0:
+            return round(amount, 2)
+        usd = self.env['res.currency'].sudo().with_context(active_test=False).search([('name', '=', 'USD')], limit=1)
+        date = self.date_order.date() if self.date_order else fields.Date.context_today(self)
+        company = self.company_id or self.env.company
+        converted = currency._convert(amount, usd, company, date, round=False) if usd else amount
+        if currency.name == 'VND' and abs(converted - amount) < 1e-6:
+            raw_rate = self.env['ir.config_parameter'].sudo().get_param(
+                'erp_ecommerce_student.vnd_per_usd', '25000.0'
+            )
+            try:
+                vnd_per_usd = float(raw_rate)
+            except (TypeError, ValueError):
+                vnd_per_usd = 25000.0
+            if vnd_per_usd > 0:
+                return round(amount / vnd_per_usd, 2)
+        return round(float(converted), 2)
+
+    def _ecm_build_ai_payload(self, task_code):
+        self.ensure_one()
+        product_lines = self.order_line.filtered(lambda l: not l.display_type and l.product_id)
+        payload = {
+            'order_name': self.name or '',
+            'amount_total': self._ecm_amount_to_usd(),
+            'line_count': int(len(product_lines)),
+            'total_qty': float(sum(product_lines.mapped('product_uom_qty'))),
+        }
+        if task_code == 'ECM-AI-01':
+            payload['price_drift_ratio'] = float(self._ecm_calc_price_drift_ratio())
+        else:
+            is_new_customer = 1
+            if self.partner_id:
+                past_orders = self.env['sale.order'].sudo().search_count([
+                    ('id', '!=', self.id),
+                    ('company_id', '=', self.company_id.id),
+                    ('partner_id', '=', self.partner_id.id),
+                    ('state', 'in', ['sale', 'done']),
+                ])
+                is_new_customer = 1 if past_orders == 0 else 0
+            payload['is_new_customer'] = int(is_new_customer)
+        return payload
+
+    def ecm_queue_ai_runs(self):
+        queued_runs = self.env['erp.ecommerce.ai.run']
+        for order in self:
+            website = (order.website_id or self.env['website'].sudo().search([], limit=1)).sudo()
+            if website and not website.ecm_feature_enabled:
+                raise UserError(_('Ecommerce custom features are currently disabled by configuration.'))
+            order_runs = self.env['erp.ecommerce.ai.run']
+            key_01 = f'SO-{order.id}-v{order.ecm_snapshot_version}-ECM-AI-01'
+            order_runs |= self.env['erp.ecommerce.ai.run'].create_or_get_run(
+                'ECM-AI-01', key_01, order._ecm_build_ai_payload('ECM-AI-01'), order=order, partner=order.partner_id
+            )
+            if order.partner_id and order.partner_id.ecm_ai_consent:
+                key_02 = f'SO-{order.id}-v{order.ecm_snapshot_version}-ECM-AI-02'
+                order_runs |= self.env['erp.ecommerce.ai.run'].create_or_get_run(
+                    'ECM-AI-02', key_02, order._ecm_build_ai_payload('ECM-AI-02'), order=order, partner=order.partner_id
+                )
+            else:
+                order.message_post(body=_('Skipped ECM-AI-02 queue: customer has not granted AI consent.'))
+            order.message_post(body=_('Queued AI run(s): %s') % ', '.join(order_runs.mapped('name')))
+            queued_runs |= order_runs
+        return queued_runs
+
+    def action_queue_ecm_ai_runs(self):
+        self.ecm_queue_ai_runs()
+        return True
+
+
+class SaleOrderLine(models.Model):
+    _inherit = 'sale.order.line'
+
+    def write(self, vals):
+        res = super().write(vals)
+        watched = {'product_id', 'product_uom_qty', 'price_unit', 'discount'}
+        if any(k in vals for k in watched) and not self.env.context.get('ecm_skip_version_bump'):
+            orders = self.mapped('order_id').filtered(lambda o: o.exists() and o.state in ('draft', 'sent'))
+            if orders:
+                orders._ecm_bump_snapshot_version()
+        return res
