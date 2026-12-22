@@ -120,7 +120,7 @@ class SaleOrder(models.Model):
                 raise UserError(_('Price snapshot is system-managed and cannot be set manually.'))
             if vals.get('ecm_payment_idempotency_key') and not self.env.context.get('ecm_allow_idempotency_write'):
                 raise UserError(_('Payment idempotency key is system-managed and cannot be set manually.'))
-            if 'ecm_snapshot_version' in vals and vals['ecm_snapshot_version'] != 1 and not self.env.context.get('ecm_allow_version_write'):
+            if 'ecm_snapshot_version' in vals and vals['ecm_snapshot_version'] != 1 and not (self.env.su or self.env.context.get('ecm_allow_version_write')):
                 raise UserError(_('Snapshot version is system-managed.'))
         return super().create(vals_list)
 
