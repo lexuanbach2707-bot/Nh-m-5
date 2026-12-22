@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<odoo noupdate="1">
-    <record id="param_ecm_ai_enabled" model="ir.config_parameter">
-        <field name="key">erp_ecommerce_student.ai_enabled</field>
-        <field name="value">0</field>
-    </record>
-</odoo>
