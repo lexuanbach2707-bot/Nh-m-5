@@ -8,13 +8,27 @@
         <field name="model_id" ref="model_erp_ecommerce_search_proposal"/>
         <field name="group_id" ref="group_search_reviewer"/>
         <field name="perm_read" eval="True"/>
-        <field name="perm_write" eval="False"/>
+        <field name="perm_write" eval="True"/>
         <field name="perm_create" eval="False"/>
         <field name="perm_unlink" eval="False"/>
     </record>
     <record id="rule_search_proposal_company" model="ir.rule">
         <field name="name">AI search proposal: company</field>
         <field name="model_id" ref="model_erp_ecommerce_search_proposal"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+    <record id="access_search_run" model="ir.model.access">
+        <field name="name">search.run.reviewer</field>
+        <field name="model_id" ref="model_erp_ecommerce_search_run"/>
+        <field name="group_id" ref="group_search_reviewer"/>
+        <field name="perm_read" eval="True"/>
+        <field name="perm_write" eval="False"/>
+        <field name="perm_create" eval="False"/>
+        <field name="perm_unlink" eval="False"/>
+    </record>
+    <record id="rule_search_run_company" model="ir.rule">
+        <field name="name">AI search run: company</field>
+        <field name="model_id" ref="model_erp_ecommerce_search_run"/>
         <field name="domain_force">[('company_id', 'in', company_ids)]</field>
     </record>
 </odoo>

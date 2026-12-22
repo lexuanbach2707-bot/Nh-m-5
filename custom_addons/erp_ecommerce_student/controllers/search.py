@@ -1,20 +1,14 @@
-import json, math
-import numpy as np
+import hashlib
+import json
+import math
+
 from odoo import http
 from odoo.fields import Domain
 from odoo.http import request
-from odoo.tools import file_open, html2plaintext
-from ..search_core.retrieval import Searcher
+from odoo.tools import html2plaintext
 
-_cache = {}
+from ..models.search_run import fingerprint, load_model, rank
 
-def _model():
-    if not _cache:
-        with file_open("erp_ecommerce_student/data_model/meta.json") as f:
-            meta = json.load(f)
-        with file_open("erp_ecommerce_student/data_model/search_ecm01.npz", "rb", filter_ext=(".npz",)) as f:
-            _cache.update(E=np.load(f, allow_pickle=False)["E"], meta=meta)
-    return _cache
 
 def _number(value):
     if value in (None, ""):
@@ -24,14 +18,14 @@ def _number(value):
         raise ValueError
     return number
 
+
 class AiSearch(http.Controller):
 
-    @http.route("/shop/ai_search", type="jsonrpc", auth="public", website=True)
-    def ai_search(self, query="", price_min=None, price_max=None, in_stock=False, limit=10):
+    def _search(self, query="", price_min=None, price_max=None, in_stock=False, limit=10):
         try:
             low, high = _number(price_min), _number(price_max)
             limit = max(1, min(int(limit), 20))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return {"status": "invalid_input", "results": []}
         if not isinstance(query, str) or not query.strip() or len(query) > 200:
             return {"status": "invalid_input", "results": []}
@@ -43,12 +37,11 @@ class AiSearch(http.Controller):
         domain = Domain(website.sale_product_domain()) & Domain("website_published", "=", True)
         items = []
         for product in Product.search(domain):
-            # giá tính ở server theo pricelist/thuế của phiên, không nhận từ client
+            # giá tính ở server, không nhận từ client
             price = product._get_combination_info()["price"]
             if (low is not None and price < low) or (high is not None and price > high):
                 continue
             if in_stock and product.is_storable and not product.allow_out_of_stock_order:
-                # chỉ đọc số tồn (true/false), không trả số lượng ra ngoài
                 variants = product.sudo().product_variant_ids.with_context(warehouse_id=website.warehouse_id.id)
                 if not any(v.free_qty > 0 for v in variants):
                     continue
@@ -58,23 +51,36 @@ class AiSearch(http.Controller):
                 product.description_sale,
                 " ".join(product.attribute_line_ids.value_ids.mapped("name")),
             ]))
-            items.append((product, price, text))
+            items.append({"id": product.id, "name": product.name, "url": product.website_url,
+                          "price": price, "text": text, "fingerprint": fingerprint(product)})
 
-        model = _model()
-        meta = model["meta"]
-        searcher = Searcher([i[2] for i in items], model["E"], meta["alpha"], meta["threshold"])
-        results = []
-        for hit in searcher.search(query, limit):
-            product, price, _text = items[hit["index"]]
-            results.append({"id": product.id, "name": product.name, "url": product.website_url,
-                            "price": price, "score": hit["score"], "reason": hit["reason"],
-                            "write_date": str(product.write_date)})
+        try:
+            results = rank(query, items, limit)
+            version = load_model()["meta"]["data_sha256"][:12]
+        except Exception:  # thiếu/hỏng model: báo rõ, không làm sập trang shop
+            return {"status": "model_unavailable", "results": []}
 
         user = request.env.user
-        if results and not user._is_public():
-            request.env["erp.ecommerce.search.proposal"].sudo().create({
-                "task": "ECM-AI-01", "query": query.strip(), "requester_id": user.id,
-                "website_id": website.id, "company_id": website.company_id.id,
-                "model_version": meta["data_sha256"][:12], "result": results,
-            })
+        if not user._is_public():
+            payload = {"q": query.strip(), "items": items, "limit": limit, "model": version}
+            key = hashlib.sha256(json.dumps(
+                [user.id, website.id, payload], sort_keys=True).encode()).hexdigest()
+            Run = request.env["erp.ecommerce.search.run"].sudo()
+            if not Run.search_count([("business_key", "=", key)]):
+                Run.create({"business_key": key, "query": query.strip(), "requester_id": user.id,
+                            "website_id": website.id, "company_id": website.company_id.id,
+                            "model_version": version, "snapshot": payload})
         return {"status": "ok" if results else "no_result", "results": results}
+
+    @http.route("/shop/ai_search", type="jsonrpc", auth="public", website=True)
+    def ai_search(self, query="", price_min=None, price_max=None, in_stock=False, limit=10):
+        return self._search(query, price_min, price_max, in_stock, limit)
+
+    @http.route("/shop/ai-search", type="http", auth="public", website=True, sitemap=False)
+    def ai_search_page(self, q="", price_min="", price_max="", **kw):
+        data = self._search(q, price_min, price_max) if q else {"status": "start", "results": []}
+        return request.render("erp_ecommerce_student.ai_search_page", {
+            "q": q, "price_min": price_min, "price_max": price_max,
+            "status": data["status"], "results": data["results"],
+            "currency": request.website.currency_id,
+        })
